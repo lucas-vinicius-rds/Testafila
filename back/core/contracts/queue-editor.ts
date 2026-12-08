@@ -30,11 +30,21 @@ export type QueueCommand =
    * necessário. Para em `maxPeople` novas pessoas ou quando não há mais espaço.
    */
   | { type: 'queue:fill'; idPrefix: string; maxPeople?: number }
-  /** Acrescenta postes e fitas de uma vez (um passo de desfazer), p. ex. um modelo de fila. */
-  | { type: 'layout:add'; posts: Stanchion[]; belts: Belt[] }
+  /** Acrescenta postes, fitas e áreas de uma vez (um passo de desfazer): modelo de fila ou cópia. */
+  | { type: 'layout:add'; posts: Stanchion[]; belts: Belt[]; areas?: RestrictedArea[] }
+  /** Apaga vários itens num passo. Fitas presas a um poste apagado saem junto; a fila se fecha. */
+  | { type: 'group:remove'; ids: GroupIds }
+  /**
+   * Gira em torno de `pivot` e depois desloca por `delta`, como um bloco rígido.
+   * Pessoas só se movem com a fila inteira, para não quebrar o espaçamento.
+   */
+  | { type: 'group:transform'; ids: GroupIds; pivot: PointXZ; rotationRadians: number; delta: PointXZ }
   | { type: 'queue:convert-legacy' }
   | { type: 'people:clear'; routeId?: EntityId }
   | { type: 'simulation:spacing'; spacingMeters: number };
+
+/** Itens de uma seleção múltipla, por tipo. */
+export interface GroupIds { posts: EntityId[]; belts: EntityId[]; areas: EntityId[]; people: EntityId[] }
 
 export interface QueueValidation { valid: boolean; errors: string[] }
 export interface QueueCommandResult extends QueueValidation { scene: ProjectScene }

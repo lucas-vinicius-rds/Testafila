@@ -797,8 +797,57 @@ function applyCommand(scene: ProjectScene, command: QueueCommand): ProjectScene 
       break;
     }
     case 'layout:add': {
-      if (!command.posts.length && !command.belts.length) throw new Error('Modelo sem postes nem fitas');
-      updated = { ...scene, posts: [...scene.posts, ...command.posts], belts: [...scene.belts, ...command.belts] };
+      const areas = command.areas ?? [];
+      if (!command.posts.length && !command.belts.length && !areas.length) throw new Error('Nada para acrescentar');
+      updated = { ...scene, posts: [...scene.posts, ...command.posts], belts: [...scene.belts, ...command.belts], restrictedAreas: [...scene.restrictedAreas, ...areas] };
+      break;
+    }
+    case 'group:remove': {
+      const { posts, belts, areas, people } = command.ids;
+      if (!posts.length && !belts.length && !areas.length && !people.length) throw new Error('Nada selecionado');
+      const postIds = new Set(posts); const beltIds = new Set(belts); const areaIds = new Set(areas);
+      let next: ProjectScene = {
+        ...scene,
+        posts: scene.posts.filter((post) => !postIds.has(post.id)),
+        belts: scene.belts.filter((belt) => !beltIds.has(belt.id) && !postIds.has(belt.fromPostId) && !postIds.has(belt.toPostId)),
+        restrictedAreas: scene.restrictedAreas.filter((area) => !areaIds.has(area.id)),
+      };
+      // De trás para a frente: cada remoção puxa só quem vem depois.
+      const chainOrder = new Map(scene.queue.personIds.map((id, index) => [id, index]));
+      const removing = [...new Set(people)].sort((a, b) => (chainOrder.get(b) ?? -1) - (chainOrder.get(a) ?? -1));
+      for (const id of removing) {
+        if (!next.people.some((person) => person.id === id)) continue;
+        next = next.queue.personIds.includes(id) ? removeChainPerson(next, id) : { ...next, people: next.people.filter((person) => person.id !== id) };
+      }
+      updated = next;
+      break;
+    }
+    case 'group:transform': {
+      const { posts, areas, people } = command.ids;
+      if (![command.pivot.x, command.pivot.z, command.delta.x, command.delta.z, command.rotationRadians].every(Number.isFinite)) throw new Error('Movimento inválido');
+      const personIds = new Set(people);
+      if (personIds.size && getQueueMode(scene) === 'chain' && !scene.queue.personIds.every((id) => personIds.has(id))) {
+        throw new Error('Para mover pessoas, selecione a fila inteira');
+      }
+      if (scene.people.some((person) => personIds.has(person.id) && person.routeId !== null)) {
+        throw new Error('Pessoas de percurso antigo não se movem em grupo; ligue a fila antes');
+      }
+      const angle = command.rotationRadians;
+      const place = (point: PointXZ): PointXZ => {
+        const turned = angle ? rotateAround(point, command.pivot, angle) : point;
+        return { x: turned.x + command.delta.x, z: turned.z + command.delta.z };
+      };
+      const postIds = new Set(posts); const areaIds = new Set(areas);
+      updated = {
+        ...scene,
+        posts: scene.posts.map((post) => postIds.has(post.id) ? { ...post, position: place(post.position) } : post),
+        restrictedAreas: scene.restrictedAreas.map((area) => areaIds.has(area.id)
+          ? { ...area, vertices: area.vertices.map((vertex) => ({ ...vertex, ...place(vertex) })) }
+          : area),
+        people: scene.people.map((person) => personIds.has(person.id)
+          ? { ...person, routeId: null, distanceAlongRouteMeters: null, position: place(person.position), yawRadians: normalizeYaw(person.yawRadians + angle) }
+          : person),
+      };
       break;
     }
     case 'queue:convert-legacy': {

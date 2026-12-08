@@ -98,7 +98,7 @@ export function QueueTemplatePanel({ params, canFill, fill, error, peopleCount, 
       </div>
 
       <div className="template-rotate">
-        <span>Toque no piso para mudar o lugar.</span>
+        <span>Arraste no piso para posicionar. Só entra na planta ao usar.</span>
         <button type="button" className="button-secondary" aria-label="Girar 90 graus para a esquerda" onClick={() => set({ rotationRadians: params.rotationRadians - Math.PI / 2 })}>
           <ArrowCounterClockwise size={16} aria-hidden="true" /> 90°
         </button>

@@ -1,7 +1,8 @@
-import type { PointXZ, ProjectScene } from './project.ts';
-import type { EditorSelection } from './queue-editor.ts';
+import type { Belt, PersonPlacement, PointXZ, ProjectScene, Stanchion } from './project.ts';
+import type { EditorSelection, GroupIds } from './queue-editor.ts';
 
-export type CanvasTool = 'select' | 'post' | 'person' | 'belt' | 'area' | 'perimeter';
+/** `marquee`: arrastar um retângulo seleciona vários itens. `template`: tocar ou arrastar no piso move o modelo em prévia. */
+export type CanvasTool = 'select' | 'post' | 'person' | 'belt' | 'area' | 'perimeter' | 'marquee' | 'template';
 export type InteractionMode = 'navigate' | 'edit';
 export type GridStepMeters = 0.1 | 0.25 | 0.5 | 1 | null;
 export type CameraActionType =
@@ -51,4 +52,10 @@ export interface SceneViewerProps {
   onAppendPerson?: (id: string) => void;
   onAreaDistancesChange?: (distances: AreaWallDistances | null) => void;
   showWalls?: boolean;
+  /** Retângulo arrastado com a ferramenta `marquee`. */
+  onMarquee?: (start: PointXZ, end: PointXZ) => void;
+  /** Itens destacados por seleção múltipla. */
+  multiSelection?: GroupIds | null;
+  /** Prévia translúcida que ainda não está na planta; `invalid` pinta de alerta. */
+  ghost?: { posts: Stanchion[]; belts: Belt[]; people: PersonPlacement[]; invalid: boolean } | null;
 }

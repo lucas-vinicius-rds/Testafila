@@ -11,7 +11,7 @@ import { AppendPersonButton, worldUnitsPerPixel } from './append-person-button';
 import { calculateAreaDistances } from './area-distances';
 import type { AreaWallDistances, CanvasTool, FloorProjector, GridStepMeters, InteractionMode, SceneViewerProps } from '@testafila/core/contracts/scene-viewer';
 
-const palette = { floor: '#f8f6ef', wall: '#d8dcd4', green: '#355b48', dark: '#243c32', line: '#c8c5b8', area: '#e8ece4', person: '#606963', guide: '#1e382b' };
+const palette = { floor: '#f8f6ef', wall: '#d8dcd4', green: '#355b48', dark: '#243c32', line: '#c8c5b8', area: '#e8ece4', person: '#606963', guide: '#1e382b', alert: '#9b3f31', multi: '#214b40' };
 
 type ScenePointerEvent = ThreeEvent<PointerEvent>;
 type DragPreview = { selection: EditorSelection; delta: PointXZ };
@@ -44,6 +44,9 @@ interface SceneInteraction {
   perimeterPreview: { id: string; position: PointXZ } | null;
   onAppendPerson?: SceneViewerProps['onAppendPerson'];
   registerPickTarget: (entry: PickTargetEntry) => () => void;
+  /** Ids destacados pela seleção múltipla. */
+  multi: ReadonlySet<string>;
+  onMarquee?: SceneViewerProps['onMarquee'];
 }
 const SceneInteractionContext = createContext<SceneInteraction | null>(null);
 
@@ -109,18 +112,20 @@ function pointInPolygon(point: PointXZ, vertices: PointXZ[]) {
 }
 
 function Floor({ scene, bounds, onFloorPoint, gridStep }: { scene: ProjectScene; bounds: ReturnType<typeof boundsOf>; onFloorPoint?: SceneViewerProps['onFloorPoint']; gridStep: GridStepMeters }) {
-  const { select, tool, areaGesture, setAreaGesture, onAreaDraw } = useSceneInteraction();
+  const { select, tool, areaGesture, setAreaGesture, onAreaDraw, onMarquee } = useSceneInteraction();
+  // Retângulo de área, retângulo de seleção e arraste do modelo usam o mesmo gesto no piso.
+  const drawsOnFloor = tool === 'area' || tool === 'marquee' || tool === 'template';
   const geometry = useMemo(() => polygonGeometry(scene.environment.perimeter, 0), [scene.environment.perimeter]);
   useEffect(() => () => geometry.dispose(), [geometry]);
   const click = useCallback((event: ThreeEvent<MouseEvent>) => {
     event.stopPropagation();
-    if (tool && tool !== 'post' && tool !== 'person') return;
+    if (tool && tool !== 'post' && tool !== 'person' && tool !== 'belt') return;
     select(null);
     const pt = snapPoint({ x: event.point.x, z: event.point.z }, gridStep);
     onFloorPoint?.(pt);
   }, [gridStep, onFloorPoint, select, tool]);
   const areaPointerDown = (event: ScenePointerEvent) => {
-    if (tool !== 'area') return;
+    if (!drawsOnFloor) return;
     event.stopPropagation(); event.nativeEvent.stopImmediatePropagation();
     const target = event.target as unknown as PointerCaptureTarget;
     try { target.setPointerCapture(event.pointerId); } catch (error) {
@@ -130,13 +135,16 @@ function Floor({ scene, bounds, onFloorPoint, gridStep }: { scene: ProjectScene;
     }
     const point = snapPoint({ x: event.point.x, z: event.point.z }, gridStep);
     setAreaGesture({ pointerId: event.pointerId, start: point, end: point, target });
+    if (tool === 'template') onFloorPoint?.(point);
   };
   const areaPointerMove = (event: ScenePointerEvent) => {
     const gesture = areaGesture;
-    if (tool !== 'area' || !gesture || gesture.pointerId !== event.pointerId) return;
+    if (!drawsOnFloor || !gesture || gesture.pointerId !== event.pointerId) return;
     event.stopPropagation();
     const end = snapPoint({ x: event.point.x, z: event.point.z }, gridStep);
-    if (pointInPolygon(end, scene.environment.perimeter)) setAreaGesture({ ...gesture, end });
+    if (!pointInPolygon(end, scene.environment.perimeter)) return;
+    if (tool === 'template') { if (end.x !== gesture.end.x || end.z !== gesture.end.z) onFloorPoint?.(end); }
+    setAreaGesture({ ...gesture, end });
   };
   const areaFinish = (event: ScenePointerEvent, commit: boolean) => {
     const gesture = areaGesture;
@@ -145,7 +153,16 @@ function Floor({ scene, bounds, onFloorPoint, gridStep }: { scene: ProjectScene;
     const end = snapPoint({ x: event.point.x, z: event.point.z }, gridStep);
     setAreaGesture(null);
     releasePointerCapture(gesture.target, event.pointerId);
-    if (commit && pointInPolygon(end, scene.environment.perimeter) && Math.hypot(end.x - gesture.start.x, end.z - gesture.start.z) > 0.05) onAreaDraw?.(gesture.start, end);
+    if (!commit || tool === 'template') return;
+    const inside = pointInPolygon(end, scene.environment.perimeter);
+    const dragged = Math.hypot(end.x - gesture.start.x, end.z - gesture.start.z) > 0.05;
+    if (tool === 'marquee') {
+      // Arrastou: seleciona o retângulo. Só tocou: o toque vale como toque no piso.
+      if (dragged) onMarquee?.(gesture.start, end);
+      else onFloorPoint?.(gesture.start);
+      return;
+    }
+    if (inside && dragged) onAreaDraw?.(gesture.start, end);
   };
   const grid = useMemo(() => {
     if (gridStep === null) return null;
@@ -285,9 +302,9 @@ function Dimensions({ scene }: { scene: ProjectScene }) {
 }
 
 function AreaPolygon({ area, perimeter }: { area: ProjectScene['restrictedAreas'][number]; perimeter: PointXZ[] }) {
-  const { selection, preview } = useSceneInteraction();
+  const { selection, preview, multi } = useSceneInteraction();
   const handlers = useEntityHandlers({ kind: 'area', id: area.id }, true);
-  const selected = selection?.kind === 'area' && selection.id === area.id;
+  const selected = (selection?.kind === 'area' && selection.id === area.id) || multi.has(area.id);
   const delta = preview?.selection.kind === 'area' && preview.selection.id === area.id ? preview.delta : { x: 0, z: 0 };
   const geometry = useMemo(() => polygonGeometry(area.vertices, 0.018), [area.vertices]);
   useEffect(() => () => geometry.dispose(), [geometry]);
@@ -377,9 +394,9 @@ function ScreenPickTarget({ position, maxWorldSize }: { position: [number, numbe
 }
 
 function PostObject({ post, maxPickWorldSize }: { post: Stanchion; maxPickWorldSize: number }) {
-  const { selection, preview } = useSceneInteraction();
+  const { selection, preview, multi } = useSceneInteraction();
   const handlers = useEntityHandlers({ kind: 'post', id: post.id }, true);
-  const selected = selection?.kind === 'post' && selection.id === post.id;
+  const selected = (selection?.kind === 'post' && selection.id === post.id) || multi.has(post.id);
   const delta = preview?.selection.kind === 'post' && preview.selection.id === post.id ? preview.delta : { x: 0, z: 0 };
   return <group position={[post.position.x + delta.x, 0, post.position.z + delta.z]} {...handlers}>
     <ScreenPickTarget position={[0, post.heightMeters / 2, 0]} maxWorldSize={maxPickWorldSize} />
@@ -393,9 +410,9 @@ function PostObject({ post, maxPickWorldSize }: { post: Stanchion; maxPickWorldS
 }
 
 function BeltObject({ belt, from, to }: { belt: Belt; from: Stanchion; to: Stanchion }) {
-  const { selection } = useSceneInteraction();
+  const { selection, multi } = useSceneInteraction();
   const handlers = useEntityHandlers({ kind: 'belt', id: belt.id });
-  const selected = selection?.kind === 'belt' && selection.id === belt.id;
+  const selected = (selection?.kind === 'belt' && selection.id === belt.id) || multi.has(belt.id);
   const dx = to.position.x - from.position.x; const dz = to.position.z - from.position.z;
   const length = Math.hypot(dx, dz);
   const position: [number, number, number] = [(from.position.x + to.position.x) / 2, belt.heightMeters, (from.position.z + to.position.z) / 2];
@@ -456,9 +473,9 @@ function ChainGuide({ scene }: { scene: ProjectScene }) {
 }
 
 function PersonObject({ person, scene, maxPickWorldSize }: { person: ProjectScene['people'][number]; scene: ProjectScene; maxPickWorldSize: number }) {
-  const { selection, onAppendPerson, preview } = useSceneInteraction();
+  const { selection, onAppendPerson, preview, multi } = useSceneInteraction();
   const handlers = useEntityHandlers({ kind: 'person', id: person.id }, true);
-  const selected = selection?.kind === 'person' && selection.id === person.id;
+  const selected = (selection?.kind === 'person' && selection.id === person.id) || multi.has(person.id);
   const chainIndex = scene.queue.personIds.indexOf(person.id);
   const previous = chainIndex > 0 ? scene.people.find((item) => item.id === scene.queue.personIds[chainIndex - 1]) : undefined;
   const delta = personPreviewDelta(person, scene, previous, preview);
@@ -633,6 +650,31 @@ function ViewControls({ view, center, width, depth, wallHeight, disabled, contro
   return <OrbitControls ref={controlsRef} target={center} makeDefault enabled={!disabled} enableRotate={view !== 'top'} enableDamping={false} minDistance={Math.max(0.5, span * 0.12)} maxDistance={span * 10} />;
 }
 
+/** Modelo em prévia: translúcido, não recebe toques (o piso embaixo recebe o arraste). */
+function GhostLayout({ ghost, scene }: { ghost: NonNullable<SceneViewerProps['ghost']>; scene: ProjectScene }) {
+  const color = ghost.invalid ? palette.alert : palette.green;
+  const posts = new Map(ghost.posts.map((post) => [post.id, post]));
+  const height = scene.simulation.personHeightMeters;
+  const radius = scene.simulation.personRadiusMeters;
+  return <group raycast={() => null}>
+    {ghost.posts.map((post) => <group key={post.id} position={[post.position.x, 0, post.position.z]}>
+      <mesh position={[0, 0.035, 0]} raycast={() => null}><cylinderGeometry args={[post.baseRadiusMeters, post.baseRadiusMeters, 0.07, 16]} /><meshBasicMaterial color={color} transparent opacity={0.55} depthWrite={false} /></mesh>
+      <mesh position={[0, post.heightMeters / 2, 0]} raycast={() => null}><cylinderGeometry args={[0.035, 0.045, post.heightMeters, 10]} /><meshBasicMaterial color={color} transparent opacity={0.55} depthWrite={false} /></mesh>
+    </group>)}
+    {ghost.belts.map((belt) => {
+      const from = posts.get(belt.fromPostId); const to = posts.get(belt.toPostId);
+      if (!from || !to) return null;
+      const dx = to.position.x - from.position.x; const dz = to.position.z - from.position.z;
+      return <mesh key={belt.id} position={[(from.position.x + to.position.x) / 2, belt.heightMeters, (from.position.z + to.position.z) / 2]} rotation={[0, -Math.atan2(dz, dx), 0]} raycast={() => null}>
+        <boxGeometry args={[Math.hypot(dx, dz), 0.04, 0.025]} /><meshBasicMaterial color={color} transparent opacity={0.6} depthWrite={false} />
+      </mesh>;
+    })}
+    {ghost.people.map((person) => <mesh key={person.id} position={[person.position.x, height / 2, person.position.z]} raycast={() => null}>
+      <cylinderGeometry args={[radius * 0.6, radius * 0.6, height, 12]} /><meshBasicMaterial color={palette.person} transparent opacity={0.35} depthWrite={false} />
+    </mesh>)}
+  </group>;
+}
+
 function SceneContents({
   scene,
   view,
@@ -653,7 +695,11 @@ function SceneContents({
   onAppendPerson,
   onAreaDistancesChange,
   showWalls = false,
+  onMarquee,
+  multiSelection,
+  ghost,
 }: SceneViewerProps) {
+  const multi = useMemo(() => new Set(multiSelection ? [...multiSelection.posts, ...multiSelection.belts, ...multiSelection.areas, ...multiSelection.people] : []), [multiSelection]);
   const connected = useThree((state) => state.events.connected);
   const [localSelection, setLocalSelection] = useState<EditorSelection | null>(null);
   const [preview, setPreview] = useState<DragPreview | null>(null);
@@ -794,7 +840,7 @@ function SceneContents({
         suppressedClickPointerIds.current.delete(event.pointerId);
         stop(event);
         select(entity);
-        if (!draggable || interactionMode === 'navigate' || tool === 'belt') return;
+        if (!draggable || interactionMode === 'navigate' || tool === 'belt' || tool === 'marquee' || tool === 'template') return;
         // OrbitControls listens on this same DOM target after R3F. Keep a drag
         // pointer out of its pointer tracking so cancel has no unmatched release.
         event.nativeEvent.stopImmediatePropagation();
@@ -924,6 +970,8 @@ function SceneContents({
       perimeterPreview,
       onAppendPerson,
       registerPickTarget,
+      multi,
+      onMarquee,
     }),
     [
       selection,
@@ -942,6 +990,8 @@ function SceneContents({
       perimeterPreview,
       onAppendPerson,
       registerPickTarget,
+      multi,
+      onMarquee,
     ],
   );
   useFrame(({ camera, size }) => {
@@ -969,7 +1019,7 @@ function SceneContents({
   const bounds = useMemo(() => boundsOf(scene), [scene]);
   const center = useMemo<[number, number, number]>(() => [(bounds.minX + bounds.maxX) / 2, 0, (bounds.minZ + bounds.maxZ) / 2], [bounds.maxX, bounds.maxZ, bounds.minX, bounds.minZ]);
   const width = bounds.maxX - bounds.minX; const depth = bounds.maxZ - bounds.minZ;
-  const rectangleDraft = areaGesture ? [areaGesture.start, { x: areaGesture.end.x, z: areaGesture.start.z }, areaGesture.end, { x: areaGesture.start.x, z: areaGesture.end.z }] : null;
+  const rectangleDraft = areaGesture && tool !== 'template' ? [areaGesture.start, { x: areaGesture.end.x, z: areaGesture.start.z }, areaGesture.end, { x: areaGesture.start.x, z: areaGesture.end.z }] : null;
   const selectedScenePosts = useMemo(() => new Map(scene.posts.map((post) => [post.id, post])), [scene.posts]);
   return <SceneInteractionContext.Provider value={interaction}>
     <color attach="background" args={['#f8f6ef']} />
@@ -978,6 +1028,7 @@ function SceneContents({
     <Floor scene={scene} bounds={bounds} onFloorPoint={onFloorPoint} gridStep={gridStep} />{showWalls && <Walls scene={scene} view={view} />}<Dimensions scene={scene} /><Areas scene={scene} /><QueueObjects scene={scene} />
     <PerimeterHandles scene={scene} />
     {placementPreview && <PlacementPreview preview={placementPreview} scene={scene} />}
+    {ghost && <GhostLayout ghost={ghost} scene={scene} />}
     {draftArea && <DraftArea vertices={draftArea} />}{rectangleDraft && <DraftArea vertices={rectangleDraft} />}
     {draftBelt && selectedScenePosts.has(draftBelt.fromPostId) && selectedScenePosts.has(draftBelt.toPostId) && <DraftBelt from={selectedScenePosts.get(draftBelt.fromPostId)!} to={selectedScenePosts.get(draftBelt.toPostId)!} />}
     <ViewControls view={view ?? 'perspective'} center={center} width={width} depth={depth} wallHeight={scene.environment.wallHeightMeters} disabled={dragging} controlsRef={controlsRef} cameraAction={cameraAction} selectedPosition={selectedPosition} />
