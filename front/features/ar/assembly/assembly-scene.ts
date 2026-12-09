@@ -13,7 +13,10 @@ const RETICLE_SETTLING_OPACITY = 0.4;
 
 export type AssemblyScene = XrSessionRuntime & Readonly<{
   sync: (view: SceneLayersView, alignment: SessionAlignmentState | null) => void;
-  /** Line and live measure from the last marked point to the reticle, in project coordinates. */
+  /**
+   * Line and live measure from the last marked point to the reticle, in project
+   * coordinates. While the reticle is shown, the line ends exactly at its center.
+   */
   setPreview: (from: PointXZ | null, to: PointXZ | null) => void;
   highlightPosts: (ids: readonly string[]) => void;
   dispose: () => void;
@@ -67,6 +70,7 @@ export function createAssemblyScene(canvas: HTMLCanvasElement): AssemblyScene {
   preview.visible = false;
   layers.root.add(preview);
   const labels = createMeasureLabels(layers.root);
+  const reticleLocal = new THREE.Vector3();
 
   const resize = () => {
     if (renderer.xr.isPresenting) return;
@@ -94,6 +98,8 @@ export function createAssemblyScene(canvas: HTMLCanvasElement): AssemblyScene {
       labels.setSegments([...consecutive(view.scene?.environment.perimeter ?? [], true), ...consecutive(view.draft, false)]);
       layers.root.visible = alignment !== null;
       if (!alignment) return;
+      // Marks stay at the height they were made at: seen from where the user
+      // stands, each one then stays on the line of sight it was marked on.
       const pose = projectRootPose(alignment.transform, alignment.floorY + FLOOR_LIFT_METERS);
       layers.root.position.set(pose.position.x, pose.position.y, pose.position.z);
       layers.root.rotation.set(0, pose.rotationY, 0);
@@ -102,8 +108,17 @@ export function createAssemblyScene(canvas: HTMLCanvasElement): AssemblyScene {
       preview.visible = Boolean(from && to);
       labels.setLive(from, to);
       if (!from || !to) return;
+      // The reticle and the plan go through different transforms, and the floor
+      // under the reticle may have been refined since the first mark. Ending the
+      // line at the reticle's own position, height included, keeps it on the center.
+      let end = { x: to.x, y: PREVIEW_LIFT_METERS, z: to.z };
+      if (reticle.visible) {
+        layers.root.updateWorldMatrix(true, false);
+        layers.root.worldToLocal(reticleLocal.copy(reticle.position));
+        if ([reticleLocal.x, reticleLocal.y, reticleLocal.z].every(Number.isFinite)) end = { x: reticleLocal.x, y: reticleLocal.y, z: reticleLocal.z };
+      }
       previewPositions.setXYZ(0, from.x, PREVIEW_LIFT_METERS, from.z);
-      previewPositions.setXYZ(1, to.x, PREVIEW_LIFT_METERS, to.z);
+      previewPositions.setXYZ(1, end.x, end.y, end.z);
       previewPositions.needsUpdate = true;
     },
     highlightPosts: layers.highlightPosts,

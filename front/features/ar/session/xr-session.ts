@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 import { horizontalHitPoint, type XrPoint } from '../xr-check/xr-check-logic.ts';
-import { fitDrift, NO_DRIFT, toRaw, toStable, type AnchorPair, type Drift } from './anchor-drift.ts';
+import { driftGap, NO_DRIFT, robustFitDrift, stepDrift, toRaw, toStable, type AnchorPair, type Drift } from './anchor-drift.ts';
 import { createFloorGuidance, type XrFloorHint } from './floor-guidance.ts';
 import type { HitStabilizer, XrRay } from './hit-stabilizer.ts';
 
@@ -106,10 +106,29 @@ export class DomOverlayUnavailableError extends Error {
 const RETICLE_LIFT_METERS = 0.008;
 const MAX_ANCHORS = 6;
 const ANCHOR_SPACING_METERS = 2;
+/**
+ * One anchor cannot tell a map correction from the anchor moving by itself, so
+ * the work moves only when at least this many anchors agree.
+ */
+const MIN_ANCHORS_TO_CORRECT = 2;
+/** A new anchor joins the fit only after the device has tracked it this long. */
+const ANCHOR_SETTLE_MS = 600;
+/** Fastest a correction moves the marked work, so it glides instead of jumping. */
+const DRIFT_METERS_PER_SECOND = 0.25;
+const DRIFT_RADIANS_PER_SECOND = 0.09;
+/**
+ * A correction larger than this is accepted only after it holds, within the
+ * tolerance below, for DRIFT_CONFIRM_MS: a lone glitch never moves the work.
+ */
+const DRIFT_BIG_METERS = 0.3;
+const DRIFT_BIG_RADIANS = 0.1;
+const DRIFT_CONFIRM_MS = 1000;
+const DRIFT_CONFIRM_TOLERANCE_METERS = 0.08;
+const DRIFT_CONFIRM_TOLERANCE_RADIANS = 0.03;
 const FLOOR_PLANE_MIN_AREA_M2 = 1.5;
 const PLANE_SCAN_EVERY_FRAMES = 15;
 
-type TrackedAnchor = { anchor: XRAnchor; base: XrPoint | null };
+type TrackedAnchor = { anchor: XRAnchor; base: XrPoint | null; seenSince: number | null };
 
 function polygonArea(polygon: readonly DOMPointReadOnly[]): number {
   let twice = 0;
@@ -170,7 +189,12 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
   let anchors: TrackedAnchor[] = [];
   let anchorPending = false;
   let anchorsUnavailable = false;
+  /** Correction in use: everything shown and stored goes through this one. */
   let drift: Drift = NO_DRIFT;
+  /** Correction the anchors agree on; `drift` glides toward it. */
+  let targetDrift: Drift = NO_DRIFT;
+  let bigChange: { drift: Drift; since: number } | null = null;
+  let lastFrameMs: number | null = null;
   let planeY: number | null = null;
   let frameCount = 0;
   let pendingPlace: { place: (hit: XrPoint) => void; until: number } | null = null;
@@ -203,31 +227,73 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
     anchorsUnavailable = false;
     planeY = null;
     frameCount = 0;
+    targetDrift = NO_DRIFT;
+    bigChange = null;
+    lastFrameMs = null;
     applyDrift(NO_DRIFT);
   };
 
-  /** Refits the drift from the anchors the device still tracks; keeps the last fit otherwise. */
-  const updateDrift = (frame: XRFrame, space: XRReferenceSpace) => {
+  /** Accepts a small correction at once and a large one only once it has held still for a while. */
+  const proposeDrift = (candidate: Drift, timeMs: number) => {
+    const gap = driftGap(targetDrift, candidate);
+    if (gap.meters <= DRIFT_BIG_METERS && gap.radians <= DRIFT_BIG_RADIANS) {
+      targetDrift = candidate;
+      bigChange = null;
+      return;
+    }
+    const held = bigChange && driftGap(bigChange.drift, candidate);
+    if (!bigChange || !held || held.meters > DRIFT_CONFIRM_TOLERANCE_METERS || held.radians > DRIFT_CONFIRM_TOLERANCE_RADIANS) {
+      bigChange = { drift: candidate, since: timeMs };
+      return;
+    }
+    if (timeMs - bigChange.since >= DRIFT_CONFIRM_MS) {
+      targetDrift = candidate;
+      bigChange = null;
+    }
+  };
+
+  /**
+   * Refits the correction from the anchors the device still tracks and glides the
+   * one in use toward it. Anchors that disagree with the rest are left out; when
+   * nothing can be trusted the last correction stays.
+   */
+  const updateDrift = (frame: XRFrame, space: XRReferenceSpace, timeMs: number) => {
+    const elapsed = lastFrameMs === null ? 0 : Math.min(Math.max(timeMs - lastFrameMs, 0), 100);
+    lastFrameMs = timeMs;
     if (!anchors.length) return;
     const pairs: AnchorPair[] = [];
     for (const entry of anchors) {
-      if (frame.trackedAnchors && !frame.trackedAnchors.has(entry.anchor)) continue;
+      if (frame.trackedAnchors && !frame.trackedAnchors.has(entry.anchor)) { entry.seenSince = null; continue; }
       let pose: XRPose | undefined;
       try { pose = frame.getPose(entry.anchor.anchorSpace, space); } catch { continue; }
-      if (!pose) continue;
+      if (!pose) { entry.seenSince = null; continue; }
       const { x, y, z } = pose.transform.position;
       if (![x, y, z].every(Number.isFinite)) continue;
       const current = { x, y, z };
-      // A later anchor joins in the frame the earlier ones define.
-      entry.base ??= toStable(drift, current);
+      if (!entry.base) {
+        // A fresh anchor settles first; then it joins in the frame the others define.
+        entry.seenSince ??= timeMs;
+        if (timeMs - entry.seenSince < ANCHOR_SETTLE_MS) continue;
+        entry.base = toStable(targetDrift, current);
+      }
       pairs.push({ base: entry.base, current });
     }
-    if (pairs.length) applyDrift(fitDrift(pairs));
+    const candidate = pairs.length >= MIN_ANCHORS_TO_CORRECT ? robustFitDrift(pairs) : null;
+    if (candidate) proposeDrift(candidate, timeMs);
+    const seconds = elapsed / 1000;
+    const next = stepDrift(drift, targetDrift, DRIFT_METERS_PER_SECOND * seconds, DRIFT_RADIANS_PER_SECOND * seconds);
+    if (next.dx !== drift.dx || next.dy !== drift.dy || next.dz !== drift.dz || next.rotationRadians !== drift.rotationRadians) applyDrift(next);
   };
 
-  /** Anchors spread over the floor: each new one at least ANCHOR_SPACING_METERS from the rest. */
-  const maybeAnchor = (session: XRSession, result: XRHitTestResult | null, point: XrPoint) => {
-    if (!options.anchors || anchorsUnavailable || anchorPending || !result?.createAnchor || anchors.length >= MAX_ANCHORS) return;
+  /**
+   * Anchors spread over the floor: each new one at least ANCHOR_SPACING_METERS from the rest.
+   * A free-space anchor is preferred: one made from a hit result is tied to the
+   * detected plane and moves whenever the device refines or merges that plane.
+   */
+  const maybeAnchor = (session: XRSession, frame: XRFrame, space: XRReferenceSpace, result: XRHitTestResult | null, point: XrPoint) => {
+    if (!options.anchors || anchorsUnavailable || anchorPending || anchors.length >= MAX_ANCHORS) return;
+    const freeSpace = typeof frame.createAnchor === 'function' && typeof XRRigidTransform === 'function';
+    if (!freeSpace && !result?.createAnchor) return;
     for (const { base } of anchors) {
       if (!base) return;
       const at = toRaw(drift, base);
@@ -235,12 +301,16 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
     }
     anchorPending = true;
     let created: Promise<XRAnchor> | undefined;
-    try { created = result.createAnchor(); } catch { created = undefined; }
+    try {
+      created = freeSpace
+        ? frame.createAnchor?.(new XRRigidTransform({ x: point.x, y: point.y, z: point.z }), space)
+        : result?.createAnchor?.();
+    } catch { created = undefined; }
     if (!created) { anchorPending = false; anchorsUnavailable = true; return; }
     created.then((anchor) => {
       anchorPending = false;
       if (activeSession !== session) { try { anchor.delete(); } catch { /* session gone */ } return; }
-      anchors.push({ anchor, base: null });
+      anchors.push({ anchor, base: null, seenSince: null });
     }, () => {
       // Feature not granted or not supported: stop asking for this session.
       anchorPending = false;
@@ -312,7 +382,9 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
     }
 
     const viewerPose = frame.getViewerPose(space);
-    if (!viewerPose || !isCameraTracked(runtime)) {
+    // An emulated position means the device is only guessing where it is (it
+    // lost its map, or never built one): hits then land in the wrong place.
+    if (!viewerPose || viewerPose.emulatedPosition || !isCameraTracked(runtime)) {
       hideReticle();
       setTracking('lost');
       options.onFrame?.(null);
@@ -320,7 +392,7 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
       return;
     }
 
-    if (options.anchors) updateDrift(frame, space);
+    if (options.anchors) updateDrift(frame, space, timeMs);
     if (options.planes && frameCount % PLANE_SCAN_EVERY_FRAMES === 0) planeY = lowestFloorPlaneY(frame, space);
     frameCount += 1;
 
@@ -346,7 +418,7 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
       runtime.reticle.visible = Boolean(hit);
       if (hit) runtime.reticle.position.set(hit.x, hit.y + RETICLE_LIFT_METERS, hit.z);
     }
-    if (hit) maybeAnchor(session, hitResult, hit);
+    if (hit) maybeAnchor(session, frame, space, hitResult, hit);
     if (options.anchors) {
       // The reticle is drawn where the device sees it; the work is stored in the stable frame.
       if (hit) hit = toStable(drift, hit);

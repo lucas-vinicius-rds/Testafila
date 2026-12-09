@@ -108,6 +108,18 @@ test('an area outside the room is rejected and its draft stays for undo', () => 
   assert.equal(assembly.currentScene(state)?.restrictedAreas.length, 0);
 });
 
+test('an area in progress can be discarded to leave the step, and redo brings it back', () => {
+  let state = place(withPlan(), sessionOf(1, 1), sessionOf(2, 1));
+  assert.equal(state.areaDraft.length, 2);
+  assert.ok(assembly.goToStep(state, 'posts').rejection);
+  state = assembly.discardAreaDraft(state);
+  assert.equal(state.areaDraft.length, 0);
+  assert.equal(assembly.goToStep(state, 'posts').step, 'posts');
+  state = assembly.redo(assembly.redo(state));
+  assert.equal(state.areaDraft.length, 2);
+  assert.deepEqual(state.areaDraft, place(withPlan(), sessionOf(1, 1), sessionOf(2, 1)).areaDraft);
+});
+
 test('one post takes several belts on different sides', () => {
   let state = place(assembly.goToStep(withPlan(), 'posts'), sessionOf(3, 2), sessionOf(1, 2), sessionOf(5, 2), sessionOf(3, 0.8));
   state = assembly.goToStep(state, 'belts');

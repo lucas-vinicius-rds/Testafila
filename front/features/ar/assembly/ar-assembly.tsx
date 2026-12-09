@@ -10,7 +10,7 @@ import { createAssemblyScene, type AssemblyScene } from './assembly-scene.ts';
 import type { XrFloorHint } from '../session/floor-guidance.ts';
 import { createHitStabilizer } from '../session/hit-stabilizer.ts';
 import {
-  appendPerson, ASSEMBLY_STEPS, canRedo, canReview, canUndo, closeArea, closePlan, createAssembly, currentDraft, currentScene, goToStep,
+  appendPerson, ASSEMBLY_STEPS, canRedo, canReview, canUndo, closeArea, closePlan, createAssembly, currentDraft, currentScene, discardAreaDraft, goToStep,
   hasPeople, hasWork, needsRealignment, PERSON_TURN_RADIANS, placeAtHit, postNear, realignTargets, redo, restartRealignment, sceneForReview,
   sessionEnded, setSpacing, SPACING_OPTIONS_METERS, turnQueue, undo, type AssemblyState, type AssemblyStep,
 } from './assembly-state.ts';
@@ -46,8 +46,10 @@ function stepGuidance(state: AssemblyState): string {
   if (needsRealignment(state)) return `Encontre no chão o canto ${state.realignMarks.length + 1} da planta e marque.`;
   switch (state.step) {
     case 'corners': return 'Leve o círculo até um canto do ambiente e marque.';
-    case 'areas': return 'Marque os cantos de uma área restrita, ou siga em frente.';
-    case 'posts': return 'Leve o círculo até onde fica cada poste.';
+    case 'areas': return state.areaDraft.length
+      ? `Área com ${state.areaDraft.length} ${state.areaDraft.length === 1 ? 'canto' : 'cantos'}. Marque pelo menos 3 e feche, ou descarte.`
+      : 'Opcional: marque lugares onde a fila não pode passar, como balcão ou coluna. Sem isso, toque em Próxima.';
+    case 'posts': return 'Leve o círculo até onde fica cada poste. Depois, em Próxima, ligue os postes com fitas.';
     case 'belts': return state.beltStartPostId ? 'Agora aponte para o outro poste da fita.' : 'Aponte para o primeiro poste da fita.';
     case 'people': return hasPeople(state) ? 'Gire a fila e use +1 para aumentar.' : 'Leve o círculo até o início da fila.';
   }
@@ -57,7 +59,7 @@ function primaryLabel(state: AssemblyState): string {
   if (needsRealignment(state)) return `Marcar canto ${state.realignMarks.length + 1}`;
   switch (state.step) {
     case 'corners': return 'Marcar canto';
-    case 'areas': return 'Marcar canto da área';
+    case 'areas': return state.areaDraft.length ? `Marcar canto ${state.areaDraft.length + 1} da área` : 'Marcar canto de área restrita';
     case 'posts': return 'Colocar poste';
     case 'belts': return 'Escolher poste';
     case 'people': return hasPeople(state) ? '+1 pessoa' : 'Colocar primeira pessoa';
@@ -317,10 +319,16 @@ export function ArAssembly({ initialScene, onComplete, onUseTypedMeasures, onCan
           {state.step === 'corners'
             ? <button type="button" className={styles.wide} disabled={state.corners.length < MIN_CORNERS_TO_CLOSE} onClick={closeAndChoose}>Fechar planta</button>
             : state.step === 'areas'
-              ? <button type="button" className={styles.secondary} disabled={state.areaDraft.length < MIN_CORNERS_TO_CLOSE} onClick={() => commit(closeArea(stateRef.current, createId))}>Fechar área</button>
+              ? state.areaDraft.length > 0
+                // An area in progress: close it or throw it away; leaving the step waits for that.
+                ? <>
+                  <button type="button" className={styles.secondary} disabled={state.areaDraft.length < MIN_CORNERS_TO_CLOSE} onClick={() => commit(closeArea(stateRef.current, createId))}>Fechar área</button>
+                  <button type="button" className={styles.secondary} onClick={() => commit(discardAreaDraft(stateRef.current))}>Descartar área</button>
+                </>
+                : <button type="button" className={styles.wide} onClick={() => commit(goToStep(stateRef.current, 'posts'))}>{scene?.restrictedAreas.length ? 'Próxima: postes' : 'Sem áreas: ir para os postes'}</button>
               : previousStep && <button type="button" className={styles.secondary} onClick={() => commit(goToStep(stateRef.current, previousStep))}>Voltar</button>}
-          {state.step !== 'corners' && (nextStep
-            ? <button type="button" className={styles.secondary} onClick={() => commit(goToStep(stateRef.current, nextStep))}>Próxima</button>
+          {state.step !== 'corners' && state.step !== 'areas' && (nextStep
+            ? <button type="button" className={styles.secondary} onClick={() => commit(goToStep(stateRef.current, nextStep))}>Próxima: {stepNames[nextStep].toLowerCase()}</button>
             : <button type="button" className={styles.primary} onClick={finishAndReview}>Concluir</button>)}
         </div>
       </>}

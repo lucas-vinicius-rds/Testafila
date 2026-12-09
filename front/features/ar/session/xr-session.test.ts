@@ -274,38 +274,166 @@ test('anchors and plane detection are requested as optional features only when a
   assert.deepEqual(init?.optionalFeatures, ['dom-overlay', 'anchors', 'plane-detection']);
 });
 
-test('with an anchor, a map correction moves the world root and keeps hits in the stable frame', async () => {
+function anchorHarness() {
   const harness = createHarness({ anchors: true });
-  const anchor = { anchorSpace: { anchor: true }, delete() { harness.calls.push('anchor-delete'); } };
-  const anchorAt = { x: 1, y: 0, z: 2 };
+  const anchors: { anchorSpace: object; at: { x: number; y: number; z: number }; delete(): void }[] = [];
   let created = 0;
+  let aim = { x: 1, y: 0, z: 2 };
   const frame = harness.frame as unknown as Record<string, unknown>;
   frame.getHitTestResults = () => [{
-    getPose: () => ({ transform: { position: { x: 1, y: 0, z: 2 }, orientation: FLOOR_ORIENTATION } }),
-    createAnchor: async () => { created += 1; return anchor; },
+    getPose: () => ({ transform: { position: aim, orientation: FLOOR_ORIENTATION } }),
+    createAnchor: async () => {
+      created += 1;
+      const anchor = { anchorSpace: {}, at: { ...aim }, delete() { harness.calls.push('anchor-delete'); } };
+      anchors.push(anchor);
+      return anchor;
+    },
   }];
-  frame.getPose = (space: unknown) => (space === anchor.anchorSpace ? { transform: { position: anchorAt } } : undefined);
+  frame.getPose = (space: unknown) => {
+    const anchor = anchors.find((item) => item.anchorSpace === space);
+    return anchor ? { transform: { position: anchor.at } } : undefined;
+  };
+  let time = 0;
+  return {
+    harness, anchors, frame,
+    created: () => created,
+    aimAt(point: { x: number; y: number; z: number }) { aim = point; },
+    /** Runs frames for `ms` at 60 Hz. */
+    async run(ms: number) {
+      const end = time + ms;
+      while (time < end) { time += 1000 / 60; harness.tick(time); await Promise.resolve(); }
+    },
+  };
+}
 
+const close = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps;
+
+/** Two anchors 3 m apart, both settled. */
+async function twoAnchors(rig: ReturnType<typeof anchorHarness>) {
+  await rig.harness.controller.start();
+  rig.aimAt({ x: 1, y: 0, z: 2 });
+  await rig.run(1000);
+  rig.aimAt({ x: 4, y: 0, z: 2 });
+  await rig.run(1000);
+  assert.equal(rig.created(), 2);
+}
+
+function shiftAnchors(rig: ReturnType<typeof anchorHarness>, dx: number) {
+  rig.anchors[0].at.x = 1 + dx;
+  rig.anchors[1].at.x = 4 + dx;
+}
+
+test('a single anchor never moves the work: it cannot tell a correction from moving by itself', async () => {
+  const rig = anchorHarness();
+  await rig.harness.controller.start();
+  await rig.run(1000);
+  assert.equal(rig.created(), 1);
+  rig.anchors[0].at.x = 1.2;
+  await rig.run(2000);
+  assert.deepEqual(rig.harness.world.root, { x: 0, y: 0, z: 0, rotationY: -0 });
+  assert.deepEqual(rig.harness.controller.currentHit(), { x: 1, y: 0, z: 2 });
+});
+
+test('when two anchors agree on a map correction, the world root glides and hits stay in the stable frame', async () => {
+  const rig = anchorHarness();
+  await twoAnchors(rig);
+  assert.deepEqual(rig.harness.world.root, { x: 0, y: 0, z: 0, rotationY: -0 });
+
+  // The device shifts its map 20 cm: the anchors and the same physical floor point move together.
+  shiftAnchors(rig, 0.2);
+  rig.aimAt({ x: 4.2, y: 0, z: 2 });
+  await rig.run(50);
+  // It glides instead of snapping.
+  assert.ok(rig.harness.world.root.x > 0 && rig.harness.world.root.x < 0.2, `root ${rig.harness.world.root.x}`);
+  await rig.run(1500);
+  assert.ok(close(rig.harness.world.root.x, 0.2), `root ${rig.harness.world.root.x}`);
+  const hit = rig.harness.controller.currentHit();
+  assert.ok(hit && close(hit.x, 4) && close(hit.z, 2));
+  assert.equal(rig.created(), 2);
+
+  await rig.harness.controller.finish(true);
+  assert.ok(rig.harness.calls.includes('anchor-delete'));
+  assert.equal(rig.harness.world.root.x, 0);
+});
+
+test('a brief big jump of the anchors does not move the work; a lasting one does, slowly', async () => {
+  const rig = anchorHarness();
+  await twoAnchors(rig);
+  shiftAnchors(rig, 1.5);
+  await rig.run(500);
+  shiftAnchors(rig, 0);
+  await rig.run(1000);
+  assert.ok(Math.abs(rig.harness.world.root.x) < 1e-9, `root ${rig.harness.world.root.x}`);
+  shiftAnchors(rig, 1.5);
+  await rig.run(1200);
+  const partial = rig.harness.world.root.x;
+  assert.ok(partial > 0 && partial < 1.5, `root ${partial}`);
+  await rig.run(8000);
+  assert.ok(close(rig.harness.world.root.x, 1.5), `root ${rig.harness.world.root.x}`);
+});
+
+test('a fresh anchor waits to settle before it can move anything', async () => {
+  const rig = anchorHarness();
+  await rig.harness.controller.start();
+  await rig.run(100);
+  assert.equal(rig.created(), 1);
+  // The device still adjusts the new anchor during its first moments.
+  rig.anchors[0].at.x = 1.4;
+  await rig.run(300);
+  rig.anchors[0].at.x = 1;
+  await rig.run(1500);
+  assert.equal(rig.harness.world.root.x, 0);
+});
+
+test('an anchor that moves on its own is outvoted by the others', async () => {
+  const rig = anchorHarness();
+  await rig.harness.controller.start();
+  for (const point of [{ x: 1, y: 0, z: 2 }, { x: 4, y: 0, z: 2 }, { x: 1, y: 0, z: 5 }]) {
+    rig.aimAt(point);
+    await rig.run(1000);
+  }
+  assert.equal(rig.created(), 3);
+  rig.aimAt({ x: 2, y: 0, z: 3 });
+  // Its plane got merged: only the second anchor slides 60 cm.
+  rig.anchors[1].at.x = 4.6;
+  await rig.run(3000);
+  assert.deepEqual(rig.harness.world.root, { x: 0, y: 0, z: 0, rotationY: -0 });
+  const hit = rig.harness.controller.currentHit();
+  assert.ok(hit && close(hit.x, 2) && close(hit.z, 3));
+});
+
+test('free-space anchors are preferred over anchors tied to the hit plane', async () => {
+  const rig = anchorHarness();
+  const made: unknown[] = [];
+  class FakeRigidTransform { position: unknown; constructor(position: unknown) { this.position = position; } }
+  const globals = globalThis as Record<string, unknown>;
+  const previous = globals.XRRigidTransform;
+  globals.XRRigidTransform = FakeRigidTransform;
+  try {
+    rig.frame.createAnchor = (pose: FakeRigidTransform, space: unknown) => {
+      made.push({ position: pose.position, space });
+      return Promise.resolve({ anchorSpace: {}, delete() {} });
+    };
+    await rig.harness.controller.start();
+    await rig.run(500);
+    assert.equal(made.length, 1);
+    assert.equal(rig.created(), 0);
+    assert.deepEqual(made[0], { position: { x: 1, y: 0, z: 2 }, space: { type: 'local-floor' } });
+  } finally {
+    globals.XRRigidTransform = previous;
+  }
+});
+
+test('a guessed (emulated) position is treated as lost and never marks', async () => {
+  const harness = createHarness({ stabilizer: createHitStabilizer() });
   await harness.controller.start();
-  harness.tick();
-  await Promise.resolve();
-  harness.tick();
-  assert.equal(created, 1);
-  assert.deepEqual(harness.controller.currentHit(), { x: 1, y: 0, z: 2 });
-  assert.deepEqual(harness.world.root, { x: 0, y: 0, z: 0, rotationY: -0 });
-
-  // The device shifts its map 20 cm: the anchor and the same physical floor point move together.
-  anchorAt.x = 1.2;
-  frame.getHitTestResults = () => [{ getPose: () => ({ transform: { position: { x: 1.2, y: 0, z: 2 }, orientation: FLOOR_ORIENTATION } }) }];
-  harness.tick();
-  const hit = harness.controller.currentHit();
-  assert.ok(hit && Math.abs(hit.x - 1) < 1e-9 && Math.abs(hit.z - 2) < 1e-9);
-  assert.ok(Math.abs(harness.world.root.x - 0.2) < 1e-9);
-  assert.equal(created, 1);
-
-  await harness.controller.finish(true);
-  assert.ok(harness.calls.includes('anchor-delete'));
-  assert.equal(harness.world.root.x, 0);
+  for (let i = 0; i <= 60; i += 1) harness.tick(i * 1000 / 60);
+  assert.equal(harness.controller.tracking(), 'surface');
+  (harness.frame as unknown as Record<string, unknown>).getViewerPose = () => ({ emulatedPosition: true });
+  harness.tick(1100);
+  assert.equal(harness.controller.tracking(), 'lost');
+  assert.equal(harness.controller.currentHit(), null);
+  assert.equal(harness.reticle.visible, false);
 });
 
 test('a device that refuses anchors keeps working without them', async () => {

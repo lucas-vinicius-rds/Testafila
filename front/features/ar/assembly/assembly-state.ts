@@ -255,6 +255,12 @@ export function redo(state: AssemblyState): AssemblyState {
   return state.history ? { ...state, history: redoQueue(state.history), beltStartPostId: null, rejection: null } : state;
 }
 
+/** Drops the area being marked, so the step can be left without closing it. Redo brings it back. */
+export function discardAreaDraft(state: AssemblyState): AssemblyState {
+  if (!state.areaDraft.length) return state;
+  return { ...state, areaDraft: [], draftRedo: [...state.areaDraft].reverse(), rejection: null };
+}
+
 /** Steps after the plan can be walked freely; the plan itself is revised in the editor. */
 export function goToStep(state: AssemblyState, step: AssemblyStep): AssemblyState {
   if (step === 'corners' || !state.history) return state;

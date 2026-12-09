@@ -68,3 +68,65 @@ export function toRaw(drift: Drift, point: XrPoint): XrPoint {
   const p = rotate(point.x, point.z, drift.rotationRadians);
   return { x: p.x + drift.dx, y: point.y + drift.dy, z: p.z + drift.dz };
 }
+
+/** An anchor that sits farther than this from where the others put it has moved on its own. */
+export const ANCHOR_OUTLIER_METERS = 0.1;
+
+function horizontalGap(a: XrPoint, b: XrPoint): number {
+  return Math.hypot(a.x - b.x, a.z - b.z);
+}
+
+function pairAgrees(a: AnchorPair, b: AnchorPair, toleranceMeters: number): boolean {
+  return Math.abs(horizontalGap(a.base, b.base) - horizontalGap(a.current, b.current)) <= toleranceMeters;
+}
+
+/**
+ * `fitDrift` that does not trust any single anchor. A device may move one anchor
+ * by itself (it was attached to a plane that got refined or merged); that anchor
+ * then disagrees with the rest and is left out. With three or more anchors the
+ * worst one is dropped until all agree. With two that disagree there is no way to
+ * tell which one moved, so the result is null and the caller keeps what it had.
+ */
+export function robustFitDrift(pairs: readonly AnchorPair[], outlierMeters = ANCHOR_OUTLIER_METERS, minSpreadMeters = MIN_ROTATION_SPREAD_METERS): Drift | null {
+  const inliers = [...pairs];
+  for (;;) {
+    if (inliers.length === 2 && !pairAgrees(inliers[0], inliers[1], outlierMeters)) return null;
+    const drift = fitDrift(inliers, minSpreadMeters);
+    if (inliers.length < 3) return drift;
+    let worst = -1;
+    let worstGap = 0;
+    inliers.forEach((pair, index) => {
+      const gap = horizontalGap(toRaw(drift, pair.base), pair.current);
+      if (gap > worstGap) { worst = index; worstGap = gap; }
+    });
+    if (worstGap <= outlierMeters) return drift;
+    inliers.splice(worst, 1);
+  }
+}
+
+function wrapRadians(radians: number): number {
+  return Math.atan2(Math.sin(radians), Math.cos(radians));
+}
+
+/** How far apart two drifts are: floor translation and turn. */
+export function driftGap(a: Drift, b: Drift): Readonly<{ meters: number; radians: number }> {
+  return { meters: Math.hypot(b.dx - a.dx, b.dy - a.dy, b.dz - a.dz), radians: Math.abs(wrapRadians(b.rotationRadians - a.rotationRadians)) };
+}
+
+/**
+ * Moves `from` toward `to`, at most `maxMeters` and `maxRadians` in this step, so a
+ * correction glides instead of snapping the marked work across the floor.
+ */
+export function stepDrift(from: Drift, to: Drift, maxMeters: number, maxRadians: number): Drift {
+  const ddx = to.dx - from.dx; const ddy = to.dy - from.dy; const ddz = to.dz - from.dz;
+  const length = Math.hypot(ddx, ddy, ddz);
+  const scale = length > maxMeters && length > 0 ? maxMeters / length : 1;
+  const turn = wrapRadians(to.rotationRadians - from.rotationRadians);
+  const clampedTurn = Math.max(-maxRadians, Math.min(maxRadians, turn));
+  return {
+    dx: from.dx + ddx * scale,
+    dy: from.dy + ddy * scale,
+    dz: from.dz + ddz * scale,
+    rotationRadians: from.rotationRadians + clampedTurn,
+  };
+}
