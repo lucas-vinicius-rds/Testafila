@@ -139,6 +139,36 @@ function addDraftPoint(state: AssemblyState, key: 'corners' | 'areaDraft', hit: 
   return { ...anchored, [key]: result.corners, draftRedo: [], rejection: null };
 }
 
+function sessionFromProject(point: PointXZ, transform: SessionToProject): PointXZ {
+  const cos = Math.cos(transform.rotationRadians);
+  const sin = Math.sin(transform.rotationRadians);
+  return { x: point.x * cos + point.z * sin + transform.origin.x, z: -point.x * sin + point.z * cos + transform.origin.z };
+}
+
+/**
+ * While the plan is open, each corner follows its own anchor (`anchored`, by
+ * corner index, in session coordinates). The device can shift its map by
+ * meters when the user turns away; the anchors come back to their physical
+ * spot once it recognizes the place, and so do the corners. Corner 1 stays the
+ * origin of the plan. A corner without an anchor keeps its place in the session.
+ */
+export function relocateCorners(state: AssemblyState, anchored: ReadonlyMap<number, XrPoint>): AssemblyState {
+  const alignment = state.alignment;
+  if (state.step !== 'corners' || state.history || !alignment || !anchored.size) return state;
+  const first = anchored.get(0);
+  const origin = alignment.transform.origin;
+  const next: SessionAlignmentState = first && (first.x !== origin.x || first.z !== origin.z || first.y !== alignment.floorY)
+    ? { transform: { origin: { x: first.x, z: first.z }, rotationRadians: alignment.transform.rotationRadians }, floorY: first.y }
+    : alignment;
+  const place = (point: PointXZ, index: number): PointXZ => sessionPointToProject(anchored.get(index) ?? sessionFromProject(point, alignment.transform), next.transform);
+  const corners = state.corners.map(place);
+  // The redo stack holds the corners after the current ones, last one first.
+  const draftRedo = state.draftRedo.map((point, j) => place(point, state.corners.length + state.draftRedo.length - 1 - j));
+  const same = (a: readonly PointXZ[], b: readonly PointXZ[]) => a.every((point, i) => Math.abs(point.x - b[i].x) < 1e-9 && Math.abs(point.z - b[i].z) < 1e-9);
+  if (next === alignment && same(corners, state.corners) && same(draftRedo, state.draftRedo)) return state;
+  return { ...state, alignment: next, corners, draftRedo };
+}
+
 export function closePlan(state: AssemblyState, recordedAt: string): AssemblyState {
   const result = closeFloorplan(state.corners, recordedAt);
   if (!result.valid) return rejected(state, 'Estes cantos não formam uma planta: há paredes se cruzando ou sobrepostas. Desfaça o último canto e marque de novo.');

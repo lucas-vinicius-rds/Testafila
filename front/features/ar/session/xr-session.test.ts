@@ -274,8 +274,8 @@ test('anchors and plane detection are requested as optional features only when a
   assert.deepEqual(init?.optionalFeatures, ['dom-overlay', 'anchors', 'plane-detection']);
 });
 
-function anchorHarness() {
-  const harness = createHarness({ anchors: true });
+function anchorHarness(overrides: Partial<XrSessionOptions> = {}) {
+  const harness = createHarness({ anchors: true, ...overrides });
   const anchors: { anchorSpace: object; at: { x: number; y: number; z: number }; delete(): void }[] = [];
   let created = 0;
   let aim = { x: 1, y: 0, z: 2 };
@@ -437,6 +437,58 @@ test('a fresh anchor that keeps moving never joins until it holds still', async 
     await rig.run(100);
   }
   assert.deepEqual(rig.harness.world.root, { x: 0, y: 0, z: 0, rotationY: -0 });
+});
+
+test('a marked point follows its own anchor when the map shifts, and ignores noise', async () => {
+  const moved: Map<string, { x: number; y: number; z: number }>[] = [];
+  const rig = anchorHarness({ onAnchoredPointsMoved: (points) => moved.push(new Map(points)) });
+  const pinned: { anchorSpace: object; at: { x: number; y: number; z: number }; deleted: boolean; delete(): void }[] = [];
+  class FakeRigidTransform { position: { x: number; y: number; z: number }; constructor(position: { x: number; y: number; z: number }) { this.position = position; } }
+  const globals = globalThis as Record<string, unknown>;
+  const previous = globals.XRRigidTransform;
+  globals.XRRigidTransform = FakeRigidTransform;
+  try {
+    rig.frame.createAnchor = (pose: FakeRigidTransform) => {
+      const anchor = { anchorSpace: {}, at: { ...pose.position }, deleted: false, delete() { anchor.deleted = true; } };
+      pinned.push(anchor);
+      return Promise.resolve(anchor);
+    };
+    const findPose = rig.frame.getPose as (space: unknown) => unknown;
+    rig.frame.getPose = (space: unknown) => {
+      const anchor = pinned.find((item) => item.anchorSpace === space);
+      return anchor ? { transform: { position: anchor.at } } : findPose(space);
+    };
+    await rig.harness.controller.start();
+    await rig.run(100);
+    // The aim already dropped a free-space anchor of its own here; the pinned one comes next.
+    const before = pinned.length;
+    rig.harness.controller.anchorPoint('corner:0', { x: 1, y: 0, z: 2 });
+    await rig.run(100);
+    assert.equal(pinned.length, before + 1);
+    const corner = pinned[before];
+    assert.ok(corner.at.x === 1 && corner.at.z === 2);
+    assert.ok(corner, 'the point got its own anchor where it was marked');
+
+    corner.at.x = 1.01;
+    await rig.run(200);
+    assert.equal(moved.length, 0, 'a centimeter of noise is not reported');
+
+    // The user turned away and the device shifted its map; once it recognizes the
+    // place again, the anchor goes back to the physical spot, 2.5 m from where
+    // the map had drawn it.
+    corner.at.x = 3.5; corner.at.z = 0.5;
+    await rig.run(50);
+    assert.equal(moved.length, 1);
+    assert.deepEqual(moved[0].get('corner:0'), { x: 3.5, y: 0, z: 0.5 });
+
+    // Marking the same key again replaces the anchor.
+    rig.harness.controller.anchorPoint('corner:0', { x: 5, y: 0, z: 5 });
+    await rig.run(50);
+    assert.ok(corner.deleted, 'the old anchor is released');
+    await rig.harness.controller.finish(true);
+  } finally {
+    globals.XRRigidTransform = previous;
+  }
 });
 
 test('free-space anchors are preferred over anchors tied to the hit plane', async () => {

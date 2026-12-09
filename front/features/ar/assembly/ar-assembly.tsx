@@ -9,9 +9,10 @@ import { DomOverlayUnavailableError, createXrSessionController, type XrTracking 
 import { createAssemblyScene, type AssemblyScene } from './assembly-scene.ts';
 import type { XrFloorHint } from '../session/floor-guidance.ts';
 import { createHitStabilizer } from '../session/hit-stabilizer.ts';
+import type { XrPoint } from '../xr-check/xr-check-logic.ts';
 import {
   appendPerson, ASSEMBLY_STEPS, canRedo, canReview, canUndo, closeArea, closePlan, createAssembly, currentDraft, currentScene, discardAreaDraft, goToStep,
-  hasPeople, hasWork, needsRealignment, PERSON_TURN_RADIANS, placeAtHit, postNear, realignTargets, redo, restartRealignment, sceneForReview,
+  hasPeople, hasWork, needsRealignment, PERSON_TURN_RADIANS, placeAtHit, postNear, realignTargets, redo, relocateCorners, restartRealignment, sceneForReview,
   sessionEnded, setSpacing, SPACING_OPTIONS_METERS, turnQueue, undo, type AssemblyState, type AssemblyStep,
 } from './assembly-state.ts';
 import styles from './ar-assembly.module.css';
@@ -101,6 +102,8 @@ export function ArAssembly({ initialScene, onComplete, onUseTypedMeasures, onCan
   const capability = useArCapability();
   const [state, setState] = useState(() => createAssembly(initialScene));
   const stateRef = useRef(state);
+  /** Where each corner's own anchor is now, by corner index, in session coordinates. */
+  const anchoredCornersRef = useRef(new Map<number, XrPoint>());
   const [sceneReady, setSceneReady] = useState(false);
   const [sessionActive, setSessionActive] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -144,7 +147,17 @@ export function ArAssembly({ initialScene, onComplete, onUseTypedMeasures, onCan
     onPendingPlaceChange: setPlacing,
     onTrackingChange: setTracking,
     onActive: () => setSessionActive(true),
+    onAnchoredPointsMoved: (moved) => {
+      for (const [key, point] of moved) {
+        const match = /^corner:(\d+)$/.exec(key);
+        if (match) anchoredCornersRef.current.set(Number(match[1]), point);
+      }
+      const next = relocateCorners(stateRef.current, anchoredCornersRef.current);
+      if (next !== stateRef.current) commit(next);
+    },
     onFinished: () => {
+      // Anchors die with the session.
+      anchoredCornersRef.current.clear();
       // Only what belongs to the session goes away; the work stays for Continuar.
       commit(sessionEnded(stateRef.current));
       sceneRef.current?.setPreview(null, null);
@@ -205,7 +218,15 @@ export function ArAssembly({ initialScene, onComplete, onUseTypedMeasures, onCan
     if (exitOpenRef.current || planChoiceRef.current || !xrSession.isVisible()) return;
     xrSession.placeWhenStable((hit) => {
       if (exitOpenRef.current || planChoiceRef.current || !canMarkCorner({ visible: xrSession.isVisible(), tracking: xrSession.tracking(), hit })) return;
-      commit(placeAtHit(stateRef.current, hit, createId));
+      const before = stateRef.current;
+      const next = placeAtHit(before, hit, createId);
+      commit(next);
+      // Each corner gets its own anchor, so it stays on its spot when the map shifts.
+      if (before.step === 'corners' && !before.history && !needsRealignment(before) && next.corners.length === before.corners.length + 1) {
+        const index = before.corners.length;
+        anchoredCornersRef.current.set(index, hit);
+        xrSession.anchorPoint(`corner:${index}`, hit);
+      }
     });
   }, [commit, xrSession]);
 

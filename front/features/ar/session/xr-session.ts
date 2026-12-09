@@ -69,6 +69,11 @@ export type XrSessionOptions = Readonly<{
   onFloorHintChange?: (hint: XrFloorHint) => void;
   /** Reports whether a `placeWhenStable` request is waiting for the aim to settle. */
   onPendingPlaceChange?: (pending: boolean) => void;
+  /**
+   * Points given to `anchorPoint` whose anchor the device moved, in the same
+   * frame `currentHit` uses. Only the points that moved are reported.
+   */
+  onAnchoredPointsMoved?: (moved: ReadonlyMap<string, XrPoint>) => void;
 }>;
 
 export type XrSessionController = Readonly<{
@@ -92,6 +97,14 @@ export type XrSessionController = Readonly<{
    * user can tap early without losing precision. A new request replaces the old one.
    */
   placeWhenStable: (place: (hit: XrPoint) => void, timeoutMs?: number) => void;
+  /**
+   * Pins a marked point to its own anchor, so it follows the physical spot
+   * when the device corrects its map (a turn away can shift the map by meters;
+   * the anchor comes back once the device recognizes the place). A new point
+   * under the same key replaces the old anchor. Needs `anchors`; does nothing
+   * where the device has no free-space anchors.
+   */
+  anchorPoint: (key: string, point: XrPoint) => void;
 }>;
 
 const PENDING_PLACE_TIMEOUT_MS = 2500;
@@ -136,9 +149,12 @@ const DRIFT_BIG_RADIANS = 0.1;
 const DRIFT_CONFIRM_MS = 1000;
 const DRIFT_CONFIRM_TOLERANCE_METERS = 0.08;
 const DRIFT_CONFIRM_TOLERANCE_RADIANS = 0.03;
+/** A pinned point is reported again only after its anchor moved this much. */
+const POINT_ANCHOR_MOVE_METERS = 0.02;
 const FLOOR_PLANE_MIN_AREA_M2 = 1.5;
 const PLANE_SCAN_EVERY_FRAMES = 15;
 
+type PointAnchor = { anchor: XRAnchor | null; reported: XrPoint };
 type TrackedAnchor = { anchor: XRAnchor; base: XrPoint | null; settling: { since: number; at: XrPoint } | null };
 
 function polygonArea(polygon: readonly DOMPointReadOnly[]): number {
@@ -209,6 +225,8 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
   let planeY: number | null = null;
   let frameCount = 0;
   let pendingPlace: { place: (hit: XrPoint) => void; until: number } | null = null;
+  const pointAnchors = new Map<string, PointAnchor>();
+  let pointRequests: { key: string; point: XrPoint }[] = [];
 
   const setPendingPlace = (next: typeof pendingPlace) => {
     const changed = Boolean(pendingPlace) !== Boolean(next);
@@ -233,6 +251,9 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
 
   const dropAnchors = () => {
     for (const { anchor } of anchors) { try { anchor.delete(); } catch { /* already gone with the session */ } }
+    for (const { anchor } of pointAnchors.values()) { try { anchor?.delete(); } catch { /* already gone with the session */ } }
+    pointAnchors.clear();
+    pointRequests = [];
     anchors = [];
     anchorPending = false;
     anchorsUnavailable = false;
@@ -334,6 +355,48 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
     });
   };
 
+  /** Creates the anchors asked for since the last frame: they need an XRFrame. */
+  const createPointAnchors = (session: XRSession, frame: XRFrame, space: XRReferenceSpace) => {
+    if (!pointRequests.length) return;
+    const requests = pointRequests;
+    pointRequests = [];
+    if (typeof frame.createAnchor !== 'function' || typeof XRRigidTransform !== 'function') return;
+    for (const { key, point } of requests) {
+      try { pointAnchors.get(key)?.anchor?.delete(); } catch { /* already gone */ }
+      const entry: PointAnchor = { anchor: null, reported: point };
+      pointAnchors.set(key, entry);
+      const raw = toRaw(drift, point);
+      let created: Promise<XRAnchor> | undefined;
+      try { created = frame.createAnchor(new XRRigidTransform({ x: raw.x, y: raw.y, z: raw.z }), space); } catch { created = undefined; }
+      if (!created) { pointAnchors.delete(key); continue; }
+      created.then((anchor) => {
+        if (activeSession !== session || pointAnchors.get(key) !== entry) { try { anchor.delete(); } catch { /* gone */ } return; }
+        entry.anchor = anchor;
+      }, () => { if (pointAnchors.get(key) === entry) pointAnchors.delete(key); });
+    }
+  };
+
+  /** Reports the pinned points whose anchor the device moved. */
+  const trackPointAnchors = (frame: XRFrame, space: XRReferenceSpace) => {
+    if (!pointAnchors.size || !options.onAnchoredPointsMoved) return;
+    let moved: Map<string, XrPoint> | null = null;
+    for (const [key, entry] of pointAnchors) {
+      if (!entry.anchor) continue;
+      if (frame.trackedAnchors && !frame.trackedAnchors.has(entry.anchor)) continue;
+      let pose: XRPose | undefined;
+      try { pose = frame.getPose(entry.anchor.anchorSpace, space); } catch { continue; }
+      if (!pose) continue;
+      const { x, y, z } = pose.transform.position;
+      if (![x, y, z].every(Number.isFinite)) continue;
+      const now = toStable(drift, { x, y, z });
+      const last = entry.reported;
+      if (Math.hypot(now.x - last.x, now.y - last.y, now.z - last.z) < POINT_ANCHOR_MOVE_METERS) continue;
+      entry.reported = now;
+      (moved ??= new Map()).set(key, now);
+    }
+    if (moved) options.onAnchoredPointsMoved(moved);
+  };
+
   const setTracking = (next: XrTracking) => {
     if (tracking === next) return;
     tracking = next;
@@ -408,7 +471,11 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
       return;
     }
 
-    if (options.anchors) updateDrift(frame, space, timeMs);
+    if (options.anchors) {
+      updateDrift(frame, space, timeMs);
+      createPointAnchors(session, frame, space);
+      trackPointAnchors(frame, space);
+    }
     if (options.planes && frameCount % PLANE_SCAN_EVERY_FRAMES === 0) planeY = lowestFloorPlaneY(frame, space);
     frameCount += 1;
 
@@ -553,6 +620,10 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
       if (!activeSession) return;
       if (latestHit && tracking === 'surface') { setPendingPlace(null); place(latestHit); return; }
       setPendingPlace({ place, until: performance.now() + timeoutMs });
+    },
+    anchorPoint: (key, point) => {
+      if (!options.anchors || !activeSession) return;
+      pointRequests.push({ key, point });
     },
   };
 }

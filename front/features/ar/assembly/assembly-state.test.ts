@@ -295,3 +295,24 @@ test('alignment math: composing equals applying both', () => {
   near(composed.x, direct.x);
   near(composed.z, direct.z);
 });
+
+test('open-plan corners follow their own anchors; corner 1 stays the origin', () => {
+  let state = assembly.createAssembly();
+  state = assembly.placeAtHit(state, { x: 2, y: 0.1, z: 3 }, createId);
+  state = assembly.placeAtHit(state, { x: 6, y: 0.1, z: 3 }, createId);
+  state = assembly.placeAtHit(state, { x: 6, y: 0.1, z: 7 }, createId);
+  assert.deepEqual(state.corners, [{ x: 0, z: 0 }, { x: 4, z: 0 }, { x: 4, z: 4 }]);
+
+  // After a turn, the device put the whole map 2 m to the side; the anchors say where the corners really are.
+  const anchored = new Map([[0, { x: 4, y: 0.1, z: 3 }], [1, { x: 8, y: 0.1, z: 3 }], [2, { x: 8, y: 0.1, z: 7 }]]);
+  const moved = assembly.relocateCorners(state, anchored);
+  assert.deepEqual(moved.corners, [{ x: 0, z: 0 }, { x: 4, z: 0 }, { x: 4, z: 4 }]);
+  assert.deepEqual(moved.alignment?.transform.origin, { x: 4, z: 3 });
+
+  // Only the second corner's anchor moved: only that corner changes in the plan.
+  const one = assembly.relocateCorners(state, new Map([[0, { x: 2, y: 0.1, z: 3 }], [1, { x: 6.5, y: 0.1, z: 3 }]]));
+  assert.deepEqual(one.corners, [{ x: 0, z: 0 }, { x: 4.5, z: 0 }, { x: 4, z: 4 }]);
+
+  // Nothing changes once the plan is closed, or when nothing moved.
+  assert.equal(assembly.relocateCorners(state, new Map([[0, { x: 2, y: 0.1, z: 3 }]])), state);
+});
