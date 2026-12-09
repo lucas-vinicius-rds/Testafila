@@ -111,8 +111,19 @@ const ANCHOR_SPACING_METERS = 2;
  * the work moves only when at least this many anchors agree.
  */
 const MIN_ANCHORS_TO_CORRECT = 2;
-/** A new anchor joins the fit only after the device has tracked it this long. */
-const ANCHOR_SETTLE_MS = 600;
+/**
+ * A new anchor joins the fit only after the device has kept it within
+ * ANCHOR_SETTLE_METERS for this long. Right after the user turns to a part of
+ * the room the device is still mapping, a fresh anchor keeps moving.
+ */
+const ANCHOR_SETTLE_MS = 1500;
+const ANCHOR_SETTLE_METERS = 0.02;
+/**
+ * Corrections smaller than this are tracking noise: following them makes the
+ * marked work swim on the floor. Slow real drift still adds up past it.
+ */
+const DRIFT_DEADBAND_METERS = 0.02;
+const DRIFT_DEADBAND_RADIANS = 0.005;
 /** Fastest a correction moves the marked work, so it glides instead of jumping. */
 const DRIFT_METERS_PER_SECOND = 0.25;
 const DRIFT_RADIANS_PER_SECOND = 0.09;
@@ -128,7 +139,7 @@ const DRIFT_CONFIRM_TOLERANCE_RADIANS = 0.03;
 const FLOOR_PLANE_MIN_AREA_M2 = 1.5;
 const PLANE_SCAN_EVERY_FRAMES = 15;
 
-type TrackedAnchor = { anchor: XRAnchor; base: XrPoint | null; seenSince: number | null };
+type TrackedAnchor = { anchor: XRAnchor; base: XrPoint | null; settling: { since: number; at: XrPoint } | null };
 
 function polygonArea(polygon: readonly DOMPointReadOnly[]): number {
   let twice = 0;
@@ -236,6 +247,7 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
   /** Accepts a small correction at once and a large one only once it has held still for a while. */
   const proposeDrift = (candidate: Drift, timeMs: number) => {
     const gap = driftGap(targetDrift, candidate);
+    if (gap.meters < DRIFT_DEADBAND_METERS && gap.radians < DRIFT_DEADBAND_RADIANS) { bigChange = null; return; }
     if (gap.meters <= DRIFT_BIG_METERS && gap.radians <= DRIFT_BIG_RADIANS) {
       targetDrift = candidate;
       bigChange = null;
@@ -263,17 +275,21 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
     if (!anchors.length) return;
     const pairs: AnchorPair[] = [];
     for (const entry of anchors) {
-      if (frame.trackedAnchors && !frame.trackedAnchors.has(entry.anchor)) { entry.seenSince = null; continue; }
+      if (frame.trackedAnchors && !frame.trackedAnchors.has(entry.anchor)) { entry.settling = null; continue; }
       let pose: XRPose | undefined;
       try { pose = frame.getPose(entry.anchor.anchorSpace, space); } catch { continue; }
-      if (!pose) { entry.seenSince = null; continue; }
+      if (!pose) { entry.settling = null; continue; }
       const { x, y, z } = pose.transform.position;
       if (![x, y, z].every(Number.isFinite)) continue;
       const current = { x, y, z };
       if (!entry.base) {
-        // A fresh anchor settles first; then it joins in the frame the others define.
-        entry.seenSince ??= timeMs;
-        if (timeMs - entry.seenSince < ANCHOR_SETTLE_MS) continue;
+        // A fresh anchor must hold still first; then it joins in the frame the others define.
+        const settling = entry.settling;
+        if (!settling || Math.hypot(current.x - settling.at.x, current.y - settling.at.y, current.z - settling.at.z) > ANCHOR_SETTLE_METERS) {
+          entry.settling = { since: timeMs, at: current };
+          continue;
+        }
+        if (timeMs - settling.since < ANCHOR_SETTLE_MS) continue;
         entry.base = toStable(targetDrift, current);
       }
       pairs.push({ base: entry.base, current });
@@ -310,7 +326,7 @@ export function createXrSessionController(options: XrSessionOptions): XrSessionC
     created.then((anchor) => {
       anchorPending = false;
       if (activeSession !== session) { try { anchor.delete(); } catch { /* session gone */ } return; }
-      anchors.push({ anchor, base: null, seenSince: null });
+      anchors.push({ anchor, base: null, settling: null });
     }, () => {
       // Feature not granted or not supported: stop asking for this session.
       anchorPending = false;

@@ -76,30 +76,33 @@ function horizontalGap(a: XrPoint, b: XrPoint): number {
   return Math.hypot(a.x - b.x, a.z - b.z);
 }
 
-function pairAgrees(a: AnchorPair, b: AnchorPair, toleranceMeters: number): boolean {
-  return Math.abs(horizontalGap(a.base, b.base) - horizontalGap(a.current, b.current)) <= toleranceMeters;
-}
-
 /**
  * `fitDrift` that does not trust any single anchor. A device may move one anchor
- * by itself (it was attached to a plane that got refined or merged); that anchor
- * then disagrees with the rest and is left out. With three or more anchors the
- * worst one is dropped until all agree. With two that disagree there is no way to
- * tell which one moved, so the result is null and the caller keeps what it had.
+ * by itself (it was attached to a plane that got refined or merged, or it was
+ * made in a region the device had just started to map); that anchor then
+ * disagrees with the rest and is left out.
+ *
+ * Rotation needs three or more anchors that agree. With two, a sideways slide of
+ * one of them keeps their distance and would read as a turn of the whole floor,
+ * swinging the work marked next to the other one. So two anchors give a
+ * translation only, and only when both moved the same way; when they did not,
+ * there is no way to tell which one moved and the result is null, so the caller
+ * keeps what it had.
  */
 export function robustFitDrift(pairs: readonly AnchorPair[], outlierMeters = ANCHOR_OUTLIER_METERS, minSpreadMeters = MIN_ROTATION_SPREAD_METERS): Drift | null {
   const inliers = [...pairs];
   for (;;) {
-    if (inliers.length === 2 && !pairAgrees(inliers[0], inliers[1], outlierMeters)) return null;
-    const drift = fitDrift(inliers, minSpreadMeters);
-    if (inliers.length < 3) return drift;
+    const drift = fitDrift(inliers, inliers.length >= 3 ? minSpreadMeters : Number.POSITIVE_INFINITY);
+    // Two anchors split their disagreement evenly: each residual is half of it.
+    const limit = inliers.length === 2 ? outlierMeters / 2 : outlierMeters;
     let worst = -1;
     let worstGap = 0;
     inliers.forEach((pair, index) => {
       const gap = horizontalGap(toRaw(drift, pair.base), pair.current);
       if (gap > worstGap) { worst = index; worstGap = gap; }
     });
-    if (worstGap <= outlierMeters) return drift;
+    if (worstGap <= limit) return drift;
+    if (inliers.length <= 2) return null;
     inliers.splice(worst, 1);
   }
 }

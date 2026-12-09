@@ -312,9 +312,9 @@ const close = (a: number, b: number, eps = 1e-6) => Math.abs(a - b) < eps;
 async function twoAnchors(rig: ReturnType<typeof anchorHarness>) {
   await rig.harness.controller.start();
   rig.aimAt({ x: 1, y: 0, z: 2 });
-  await rig.run(1000);
+  await rig.run(2000);
   rig.aimAt({ x: 4, y: 0, z: 2 });
-  await rig.run(1000);
+  await rig.run(2000);
   assert.equal(rig.created(), 2);
 }
 
@@ -390,7 +390,7 @@ test('an anchor that moves on its own is outvoted by the others', async () => {
   await rig.harness.controller.start();
   for (const point of [{ x: 1, y: 0, z: 2 }, { x: 4, y: 0, z: 2 }, { x: 1, y: 0, z: 5 }]) {
     rig.aimAt(point);
-    await rig.run(1000);
+    await rig.run(2000);
   }
   assert.equal(rig.created(), 3);
   rig.aimAt({ x: 2, y: 0, z: 3 });
@@ -400,6 +400,43 @@ test('an anchor that moves on its own is outvoted by the others', async () => {
   assert.deepEqual(rig.harness.world.root, { x: 0, y: 0, z: 0, rotationY: -0 });
   const hit = rig.harness.controller.currentHit();
   assert.ok(hit && close(hit.x, 2) && close(hit.z, 3));
+});
+
+test('with two anchors, one sliding sideways never swings the work around the other', async () => {
+  const rig = anchorHarness();
+  await twoAnchors(rig);
+  // The user turned away: the newer anchor, in a region the device is still
+  // mapping, slides 40 cm sideways. Their distance barely changes.
+  rig.anchors[1].at.z = 2.4;
+  rig.aimAt({ x: 1, y: 0, z: 2 });
+  await rig.run(3000);
+  assert.deepEqual(rig.harness.world.root, { x: 0, y: 0, z: 0, rotationY: -0 });
+  const hit = rig.harness.controller.currentHit();
+  assert.ok(hit && close(hit.x, 1) && close(hit.z, 2));
+});
+
+test('tracking noise below a couple of centimeters does not move the work', async () => {
+  const rig = anchorHarness();
+  await twoAnchors(rig);
+  for (let i = 0; i < 20; i += 1) {
+    shiftAnchors(rig, i % 2 ? 0.012 : -0.012);
+    await rig.run(100);
+  }
+  assert.deepEqual(rig.harness.world.root, { x: 0, y: 0, z: 0, rotationY: -0 });
+});
+
+test('a fresh anchor that keeps moving never joins until it holds still', async () => {
+  const rig = anchorHarness();
+  await twoAnchors(rig);
+  rig.aimAt({ x: 1, y: 0, z: 5 });
+  await rig.run(100);
+  assert.equal(rig.created(), 3);
+  // While it wobbles it cannot vote, so a slide of it moves nothing.
+  for (let i = 0; i < 30; i += 1) {
+    rig.anchors[2].at.x = 1 + (i % 2 ? 0.05 : -0.05);
+    await rig.run(100);
+  }
+  assert.deepEqual(rig.harness.world.root, { x: 0, y: 0, z: 0, rotationY: -0 });
 });
 
 test('free-space anchors are preferred over anchors tied to the hit plane', async () => {
