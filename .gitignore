@@ -47,5 +47,17 @@ lerna-debug.log*
 
 # Documentos locais
 *.pdf
-!docs/referencias/*.pdf
 
+
+# Documentos internos (planos, QA, relatórios, referências, regras de agentes):
+# ficam só na máquina local. Apenas a documentação técnica é versionada.
+/AGENTS.md
+/DESIGN.md
+docs/*
+!docs/README.md
+!docs/ARCHITECTURE.md
+!docs/BACKEND.md
+!docs/FRONTEND.md
+!docs/DOMINIO.md
+!docs/EXECUCAO-LOCAL.md
+!docs/DEPLOY.md

@@ -74,16 +74,15 @@ ambientes/artefatos anteriores, compilar `npm run build:back` e
 `npm run build:front`, então iniciar `npm run start:back` e `npm run start:front`.
 Entrypoints: back/dist/src/main.js e Next no diretório front. Fonte e API v2 não
 podem ser publicadas separadamente contra o bundle v1 anterior. Em falha de
-reinício, restaurar o release anterior conforme o marcador da integração.
+reinício, restaurar o release anterior. Deploy separado: [DEPLOY.md](DEPLOY.md).
 
 Não executar migrate:back contra banco real sem backup/ordem. Migrações em testes
-usam banco temporário. Os 21 projetos existentes não são dados descartáveis.
+usam banco temporário. Projetos existentes não são dados descartáveis.
 
 ## Celular e HTTPS
 
-localhost no celular é o próprio aparelho. Testar pela URL HTTPS do ngrok ativo;
-não encerrar/reconfigurar o terminal do usuário. A origem pública precisa estar
-em APP_ORIGIN para gravar. Não adicionar políticas ngrok sem autorização.
+localhost no celular é o próprio aparelho. Testar por uma URL HTTPS (túnel ou
+deploy). A origem pública precisa estar em APP_ORIGIN para gravar.
 HTTPS não fornece immersive-ar a um aparelho sem suporte. Samsung: registrar
 modelo/SO/navegador e resultado real. iPhone 11: medidas digitadas e editor 3D.
-Roteiros em TESTE-MANUAL.md; testes físicos ainda precisam de evidência.
+Testes físicos ainda precisam de evidência em aparelho real.

@@ -1,7 +1,6 @@
 # Arquitetura atual
 
-Fonte: branch `ondas/camera-e-arquitetura`, 04/11/2026. Estado dos processos e
-publicação: [ONDA-3.md](ondas/status/ONDA-3.md).
+Visão geral de back, front e core. Deploy em [DEPLOY.md](DEPLOY.md).
 
 ```text
 back/
@@ -48,8 +47,8 @@ cena; histórico imutável até 100 ações. Servidor repete validação. Salvar
 `expectedRevision`, devolve 409 no conflito e não sobrescreve rascunho.
 
 GET migra v1 para v2 em memória e não regrava JSON, metadados ou revisão. Pessoas
-legadas permanecem intactas até conversão explícita. A remoção do aceite v1 em
-salvamentos é tarefa da integração Onda 3; leitura legada continua suportada.
+legadas permanecem intactas até conversão explícita. Salvamentos aceitam
+somente v2; leitura legada continua suportada.
 
 ## Câmera e renderização
 

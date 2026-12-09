@@ -12,8 +12,8 @@ ProjectScene v2 contém ambiente, áreas, postes, fitas, percursos legados, pess
 
 `getQueueMode` distingue empty, chain e legacy. V1 migra em memória para v2 com
 fila vazia e pessoas intactas. GET não regrava. `queue:convert-legacy` é explícito,
-determinístico pela ordem do array people e pode falhar por colisão. Um projeto
-real não converte sem ajustes: ver `ondas/status/DUVIDAS-USUARIO.md`; não apagar
+determinístico pela ordem do array people e pode falhar por colisão. Projetos
+reais podem não converter sem ajustes; não apagar
 ou deslocar pessoas silenciosamente para forçar conversão.
 
 ## Comandos

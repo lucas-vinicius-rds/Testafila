@@ -1,7 +1,6 @@
 # Frontend Next.js
 
-Código em `front/app`, `front/features` e `front/shared`, na branch das ondas.
-O bundle publicado pode estar anterior à fonte; consulte `ondas/status/ONDA-3.md`.
+Código em `front/app`, `front/features` e `front/shared`.
 
 ## Rotas e dados
 
@@ -16,13 +15,11 @@ limite de tempo de 10 s; falha de upstream retorna 502 neutro.
 Projetos são compartilhados. Miniaturas SVG derivam de `data.scene` retornado
 pela API; não existe dependência de previewKey para uma URL de imagem.
 
-## Fluxo direto da Onda 2B
+## Fluxo de criação
 
 Pedido mais recente: Criar nova fila entra direto na câmera quando houver
 suporte, com um único toque em Começar a medir para iniciar sessão. Sem suporte,
-abre medidas digitadas com a mensagem de indisponibilidade. A etapa intermediária
-Como quer criar a planta? foi removida pela Onda 2B; seu aceite está no
-marcador correspondente.
+abre medidas digitadas com a mensagem de indisponibilidade.
 
 Depois de medir, escolher Montar na câmera ou Montar no 3D. No primeiro caminho,
 marcar áreas opcionais, postes, fitas e pessoas; Concluir encerra sessão e leva
@@ -51,4 +48,4 @@ Preferências locais de grade/navegação não substituem persistência do proje
 
 Testes em `front/tests/e2e` usam API/SQLite descartáveis e redirecionam todas as
 chamadas /api do navegador. Emulação e XR simulado não certificam toque/câmera
-físicos. Ver `TESTE-MANUAL.md` e marcadores para evidência e falhas reais.
+físicos. Testes físicos são registrados à parte.

@@ -22,8 +22,8 @@ JSON/migração persistida: 500. Não enviar detalhes de armazenamento ao usuár
 ## Origem
 
 `APP_ORIGIN` aceita origens exatas separadas por vírgula, com espaços externos
-removidos e entradas deduplicadas. Exemplo: localhost:3000 e a origem ngrok de
-uso atual. Não autorizar subdomínios semelhantes, wildcard, `null`, ausência de
+removidos e entradas deduplicadas. Exemplo: localhost:3000 e o domínio
+público do front. Não autorizar subdomínios semelhantes, wildcard, `null`, ausência de
 Origin ou duas origens concatenadas num único header. A mesma lista alimenta
 CORS e a verificação de mutações. O proxy mantém o Origin do navegador.
 
@@ -37,8 +37,7 @@ no arquivo principal: nunca apagar/recriar banco; preservar o conjunto nos backu
 Cena v1 abre como v2 com `queue.personIds=[]`, mantendo pessoas/geometria. Converter
 pessoas é comando explícito; salvar convertido atualiza coluna `schema_version`,
 JSON e revisão em transação. Pessoas livres novas em v2 não são permitidas.
-POST/PATCH exigem schemaVersion 2; a aceitação transitória de v1 foi retirada no
-código da Onda 3. Acompanhe seu status para saber se essa versão está publicada.
+POST/PATCH exigem schemaVersion 2.
 
 ## Executar e testar
 
@@ -49,4 +48,4 @@ A suíte cobre origens, CRUD sem login, erros, revisão, legado sem regravação
 cadeia v2, geometria e cena oriunda de pontos medidos.
 
 Não reiniciar a API nova contra bundle antigo do frontend: ele só entende v1.
-Publicação conjunta e restauração ficam sob ordem do coordenador.
+Front e back com contrato v2 devem ser publicados juntos; ver DEPLOY.md.
