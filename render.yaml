@@ -1,0 +1,22 @@
+# Blueprint do Render para o back (opcional: outro host de contêiner também serve).
+# No Render: New > Blueprint > este repositório. Depois preencha APP_ORIGIN e copie
+# o API_PROXY_TOKEN gerado para a variável de mesmo nome do front na Vercel.
+services:
+  - type: web
+    name: testafila-back
+    runtime: docker
+    dockerfilePath: ./back/Dockerfile
+    dockerContext: .
+    # Disco persistente exige plano pago; sem ele o SQLite se perde a cada deploy.
+    plan: starter
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: testafila-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: APP_ORIGIN
+        sync: false
+      - key: API_PROXY_TOKEN
+        generateValue: true

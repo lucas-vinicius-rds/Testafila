@@ -52,6 +52,10 @@ Configuração do serviço:
 (produção e, se quiser, domínio próprio), separados por vírgula. Domínios de
 preview da Vercel não entram automaticamente.
 
+No Render, `render.yaml` na raiz já descreve o serviço (Dockerfile, disco em
+`/data`, health check e token gerado): use New > Blueprint e preencha
+`APP_ORIGIN`.
+
 As migrações rodam ao iniciar. Para levar os dados atuais, copie o SQLite
 (com o serviço parado) para o volume como `/data/testafila.sqlite`.
 
