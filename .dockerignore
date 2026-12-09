@@ -1,0 +1,22 @@
+# Só o necessário para a imagem do back; nada de docs, dados ou segredos.
+**/node_modules
+**/dist
+**/.next
+**/.next-*
+**/.env
+**/.env.*
+!**/.env.example
+**/*.sqlite*
+**/*.db*
+back/data
+docs
+*.md
+**/*.pdf
+front
+!front/package.json
+.git
+.maestri
+**/test-results
+**/playwright-report
+**/coverage
+**/*.tsbuildinfo

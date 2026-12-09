@@ -1,0 +1,18 @@
+# O front só precisa de front/, back/core (contratos) e dos package.json do monorepo.
+docs
+*.md
+**/*.pdf
+back/src
+back/test
+back/data
+back/dist
+back/Dockerfile
+**/.env
+**/.env.*
+!**/.env.example
+**/*.sqlite*
+**/*.db*
+**/.next-*
+**/test-results
+**/playwright-report
+.maestri

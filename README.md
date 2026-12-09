@@ -9,7 +9,8 @@ editor 3D e montagem experimental pela câmera em aparelhos com `immersive-ar`.
 No iPhone 11, o fluxo previsto é web com medidas digitadas e editor 3D.
 Não há app iOS nativo, Capacitor, ARKit ou App Clip.
 
-Consulte [documentação](docs/README.md), [execução local](docs/EXECUCAO-LOCAL.md)
+Consulte [documentação](docs/README.md), [execução local](docs/EXECUCAO-LOCAL.md),
+[deploy em serviços separados](docs/DEPLOY.md)
 e [estado da integração](docs/ondas/status/ONDA-3.md). O código da branch e os
 serviços publicados podem estar em versões diferentes durante a integração;
 publicação/reinício dependem da ordem do coordenador.

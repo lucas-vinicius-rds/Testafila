@@ -12,7 +12,7 @@ test('Shared project flows and exact trusted origins run through the Nest applic
   };
   process.env.DATABASE_PATH = path.join(tempDir, 'integration.sqlite');
   const localOrigin = 'http://localhost:3000';
-  const publicOrigin = 'https://defendant-dragging-dreadlock.ngrok-free.dev';
+  const publicOrigin = 'https://front.example.test';
   process.env.APP_ORIGIN = ` ${localOrigin}, ${publicOrigin},${localOrigin} `;
 
   const { NestFactory } = await import('@nestjs/core');
@@ -124,6 +124,34 @@ test('Shared project flows and exact trusted origins run through the Nest applic
     assert.equal(deletedGet.status, 404, 'a deleted project is no longer readable');
     const deletedList = await fetch(`${await app.getUrl()}/api/projects`, {});
     assert.equal((await deletedList.json()).projects.some((project) => project.id === created.id), false, 'a deleted project no longer appears in the shared list');
+  } finally {
+    if (app) await app.close();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('With API_PROXY_TOKEN set, only the front proxy reaches the API; health stays open', async () => {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), 'testafila-api-token-'));
+  const previous = { DATABASE_PATH: process.env.DATABASE_PATH, API_PROXY_TOKEN: process.env.API_PROXY_TOKEN };
+  process.env.DATABASE_PATH = path.join(tempDir, 'token.sqlite');
+  process.env.API_PROXY_TOKEN = 'token-de-teste-com-tamanho-suficiente';
+
+  const { NestFactory } = await import('@nestjs/core');
+  const { AppModule } = await import('../dist/src/app.module.js');
+  let app;
+  try {
+    app = await NestFactory.create(AppModule, { logger: false });
+    await app.listen(0, '127.0.0.1');
+    const base = await app.getUrl();
+    assert.equal((await fetch(base + '/api/health')).status, 200, 'health check needs no token');
+    assert.equal((await fetch(base + '/api/projects')).status, 401, 'no token is refused');
+    const wrong = await fetch(base + '/api/projects', { headers: { 'x-testafila-proxy-token': 'outro-valor' } });
+    assert.equal(wrong.status, 401, 'a wrong token is refused');
+    const right = await fetch(base + '/api/projects', { headers: { 'x-testafila-proxy-token': process.env.API_PROXY_TOKEN } });
+    assert.equal(right.status, 200, 'the proxy token is accepted');
   } finally {
     if (app) await app.close();
     for (const [key, value] of Object.entries(previous)) {

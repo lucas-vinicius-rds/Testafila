@@ -5,6 +5,8 @@ export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 const UPSTREAM_TIMEOUT_MS = 10_000;
+/** Must match the API's PROXY_TOKEN_HEADER; the value lives only in server env. */
+const PROXY_TOKEN_HEADER = "x-testafila-proxy-token";
 const HOP_BY_HOP_HEADERS = new Set([
   "connection",
   "keep-alive",
@@ -32,6 +34,7 @@ function shouldDropHeader(name: string, connectionHeaders: Set<string>): boolean
     || normalized === "host"
     || normalized === "forwarded"
     || normalized.startsWith("x-forwarded-")
+    || normalized === PROXY_TOKEN_HEADER
     || normalized === "content-length"
     || normalized === "accept-encoding";
 }
@@ -43,6 +46,8 @@ function forwardRequestHeaders(source: Headers): Headers {
     if (shouldDropHeader(name, connectionHeaders)) continue;
     headers.set(name, value);
   }
+  const token = process.env.API_PROXY_TOKEN;
+  if (token) headers.set(PROXY_TOKEN_HEADER, token);
   return headers;
 }
 
