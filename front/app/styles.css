@@ -486,6 +486,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .editor-more-tools, .editor-camera-tools { margin-top: 10px; border-top: 1px solid var(--line); }
 .editor-more-tools summary, .editor-camera-tools summary { min-height: 44px; display: flex; align-items: center; color: var(--green); font-size: 12px; font-weight: 600; cursor: pointer; }
 .secondary-tools { display: flex; flex-wrap: wrap; gap: 7px; padding: 4px 0 10px; }
+.editor-shortcuts { margin: 0 0 10px; border-top: 1px solid var(--line); }
+.editor-shortcuts summary { min-height: 36px; display: flex; align-items: center; color: var(--green); font-size: 12px; font-weight: 600; cursor: pointer; }
+.editor-shortcuts dl { display: grid; gap: 4px; margin: 0 0 8px; }
+.editor-shortcuts dl > div { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 8px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.editor-shortcuts dt { color: var(--ink); font: 600 10px Consolas, monospace; }
+.editor-shortcuts dd { margin: 0; }
+.area-name-field { display: grid; gap: 5px; margin-bottom: 10px; color: var(--ink); font-size: 11px; font-weight: 600; }
+.area-name-field input { width: 100%; min-width: 0; height: 40px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--white); color: var(--ink); }
+.area-corners { margin: 0 0 10px; }
+.area-corners summary { min-height: 32px; display: flex; align-items: center; color: var(--green); font-size: 11px; font-weight: 600; cursor: pointer; }
+.area-corners ol { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.area-corners li { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font: 10px Consolas, monospace; }
+.area-corners li button { min-height: 28px; padding: 0 6px; }
 .legacy-routes p { margin: 5px 0 12px; color: var(--muted); font-size: 11px; line-height: 1.45; }
 .camera-pad { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 4px 0 12px; }
 .camera-pad button { min-height: 44px; padding: 0 8px; border: 1px solid var(--line); background: var(--white); color: var(--green); font-size: 11px; cursor: pointer; }

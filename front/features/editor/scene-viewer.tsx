@@ -14,19 +14,44 @@ import type { AreaWallDistances, CanvasTool, FloorProjector, GridStepMeters, Int
 const palette = { floor: '#f8f6ef', wall: '#d8dcd4', green: '#355b48', dark: '#243c32', line: '#c8c5b8', area: '#e8ece4', person: '#606963', guide: '#1e382b', alert: '#9b3f31', multi: '#214b40' };
 
 type ScenePointerEvent = ThreeEvent<PointerEvent>;
-type DragPreview = { selection: EditorSelection; delta: PointXZ };
+/** Canto de área sendo arrastado: um canto existente, ou um novo depois de `index` (ponto médio do lado). */
+type VertexDrag = { index: number; insert: boolean };
+type DragPreview = {
+  selection: EditorSelection;
+  delta: PointXZ;
+  /** A posição atual não seria aceita pela planta: o item fica na cor de alerta. */
+  invalid: boolean;
+  vertex: (VertexDrag & { position: PointXZ }) | null;
+};
 type PointerCaptureTarget = { setPointerCapture: (pointerId: number) => void; releasePointerCapture: (pointerId: number) => void };
-type DragSession = DragPreview & { pointerId: number; start: PointXZ; target: PointerCaptureTarget };
+/**
+ * Arraste de um item ou de um canto de área. Segue o ponteiro pela janela
+ * inteira (sem captura de ponteiro), então continua mesmo se o mouse sair da
+ * cena, e só começa depois de alguns pixels, para um clique não mover nada.
+ */
+type DragSession = {
+  pointerId: number;
+  selection: EditorSelection;
+  vertex: VertexDrag | null;
+  startClient: { x: number; y: number };
+  startFloor: PointXZ;
+  /** Ponto que vai para a grade: posição do item, primeiro canto da área ou o canto arrastado. */
+  anchor: PointXZ;
+  delta: PointXZ;
+  started: boolean;
+};
 type FloorGesture = { pointerId: number; start: PointXZ; end: PointXZ; target: PointerCaptureTarget };
 type PickTargetEntry = { sprite: THREE.Sprite | null; worldPosition: THREE.Vector3; maxWorldSize: number };
 type EntityHandlers = {
   onPointerDown: (event: ScenePointerEvent) => void;
   onPointerMove: (event: ScenePointerEvent) => void;
   onPointerUp: (event: ScenePointerEvent) => void;
-  onPointerCancel: (event: ScenePointerEvent) => void;
-  onLostPointerCapture: (event: ScenePointerEvent) => void;
+  onPointerOver: (event: ScenePointerEvent) => void;
+  onPointerOut: (event: ScenePointerEvent) => void;
   onClick: (event: ThreeEvent<MouseEvent>) => void;
 };
+/** Distância em pixels que separa um clique de um arraste. */
+const DRAG_START_PIXELS = 4;
 interface SceneInteraction {
   selection: EditorSelection | null;
   preview: DragPreview | null;
@@ -34,6 +59,9 @@ interface SceneInteraction {
   controlsRef: { current: OrbitControlsImpl | null };
   select: (selection: EditorSelection | null) => void;
   handlers: (selection: EditorSelection, draggable?: boolean) => EntityHandlers;
+  vertexHandlers: (areaId: string, vertex: VertexDrag, anchor: PointXZ) => EntityHandlers;
+  /** Arrastar itens e cantos está liberado no modo e na ferramenta atuais. */
+  canDrag: boolean;
   tool: SceneViewerProps['tool'];
   interactionMode: InteractionMode;
   gridStep: GridStepMeters;
@@ -301,29 +329,40 @@ function Dimensions({ scene }: { scene: ProjectScene }) {
   })}</group>;
 }
 
+/** Cantos como aparecem durante o arraste de um canto (movido ou recém-inserido). */
+function displayedAreaVertices(area: ProjectScene['restrictedAreas'][number], preview: DragPreview | null): PointXZ[] {
+  const drag = preview?.selection.kind === 'area' && preview.selection.id === area.id ? preview.vertex : null;
+  if (!drag) return area.vertices;
+  if (drag.insert) return [...area.vertices.slice(0, drag.index + 1), drag.position, ...area.vertices.slice(drag.index + 1)];
+  return area.vertices.map((vertex, index) => index === drag.index ? drag.position : vertex);
+}
+
 function AreaPolygon({ area, perimeter }: { area: ProjectScene['restrictedAreas'][number]; perimeter: PointXZ[] }) {
-  const { selection, preview, multi } = useSceneInteraction();
+  const { selection, preview, multi, canDrag } = useSceneInteraction();
   const handlers = useEntityHandlers({ kind: 'area', id: area.id }, true);
-  const selected = (selection?.kind === 'area' && selection.id === area.id) || multi.has(area.id);
-  const delta = preview?.selection.kind === 'area' && preview.selection.id === area.id ? preview.delta : { x: 0, z: 0 };
-  const geometry = useMemo(() => polygonGeometry(area.vertices, 0.018), [area.vertices]);
+  const singleSelected = selection?.kind === 'area' && selection.id === area.id;
+  const selected = singleSelected || multi.has(area.id);
+  const ownPreview = preview?.selection.kind === 'area' && preview.selection.id === area.id ? preview : null;
+  const delta = ownPreview && !ownPreview.vertex ? ownPreview.delta : { x: 0, z: 0 };
+  const vertices = useMemo(() => displayedAreaVertices(area, preview), [area, preview]);
+  const geometry = useMemo(() => polygonGeometry(vertices, 0.018), [vertices]);
   useEffect(() => () => geometry.dispose(), [geometry]);
   const outline = useMemo(() => {
     const outlineGeometry = new THREE.BufferGeometry();
-    outlineGeometry.setFromPoints(area.vertices.map((vertex) => new THREE.Vector3(vertex.x, 0.035, vertex.z)));
+    outlineGeometry.setFromPoints(vertices.map((vertex) => new THREE.Vector3(vertex.x, 0.035, vertex.z)));
     return outlineGeometry;
-  }, [area.vertices]);
+  }, [vertices]);
   useEffect(() => () => outline.dispose(), [outline]);
-  const label: [number, number, number] = [area.vertices.reduce((s, p) => s + p.x, 0) / area.vertices.length, 0.04, area.vertices.reduce((s, p) => s + p.z, 0) / area.vertices.length];
-  
+  const label: [number, number, number] = [vertices.reduce((s, p) => s + p.x, 0) / vertices.length, 0.04, vertices.reduce((s, p) => s + p.z, 0) / vertices.length];
+
   // Distâncias externas até as paredes em planta ortogonal/retangular
-  const distances = useMemo(() => selected ? calculateAreaDistances(area.vertices, perimeter) : null, [area.vertices, perimeter, selected]);
+  const distances = useMemo(() => selected ? calculateAreaDistances(vertices, perimeter) : null, [vertices, perimeter, selected]);
 
   const guideLines = useMemo(() => {
     if (!selected || !distances) return null;
     let minX = Infinity; let maxX = -Infinity;
     let minZ = Infinity; let maxZ = -Infinity;
-    for (const v of area.vertices) {
+    for (const v of vertices) {
       if (v.x < minX) minX = v.x;
       if (v.x > maxX) maxX = v.x;
       if (v.z < minZ) minZ = v.z;
@@ -354,15 +393,16 @@ function AreaPolygon({ area, perimeter }: { area: ProjectScene['restrictedAreas'
       eastLabelPos: [(maxX + perimMaxX) / 2, 0.05, midZ] as [number, number, number],
       westLabelPos: [(minX + perimMinX) / 2, 0.05, midZ] as [number, number, number],
     };
-  }, [area.vertices, distances, perimeter, selected]);
+  }, [vertices, distances, perimeter, selected]);
 
   useEffect(() => () => { guideLines?.geo.dispose(); }, [guideLines]);
 
   return <group position={[delta.x, 0, delta.z]}>
     <mesh {...handlers}>
       <primitive object={geometry} attach="geometry" />
-      <meshStandardMaterial color={palette.area} transparent opacity={selected ? 0.95 : 0.85} side={THREE.DoubleSide} />
+      <meshStandardMaterial color={ownPreview?.invalid ? palette.alert : palette.area} transparent opacity={selected ? 0.95 : 0.85} side={THREE.DoubleSide} />
     </mesh>
+    {singleSelected && canDrag && !multi.size && <AreaVertexHandles area={area} vertices={vertices} />}
     <SceneLabel kind="area" text={area.name} selected={selected} position={label} />
     {selected && <lineLoop raycast={() => null}><primitive object={outline} attach="geometry" /><lineBasicMaterial color={palette.dark} linewidth={2} /></lineLoop>}
     {selected && guideLines && distances && (
@@ -374,6 +414,40 @@ function AreaPolygon({ area, perimeter }: { area: ProjectScene['restrictedAreas'
         <SceneLabel kind="dimension" text={`${distances.west.toFixed(2)} m`} position={guideLines.westLabelPos} />
       </group>
     )}
+  </group>;
+}
+
+/** Alça com tamanho constante na tela; a esfera invisível maior facilita acertar o clique. */
+function ScreenSizedHandle({ position, pixels, color, ring, handlers }: { position: PointXZ; pixels: number; color: string; ring: boolean; handlers: EntityHandlers }) {
+  const groupRef = useRef<THREE.Group | null>(null);
+  const worldPosition = useRef(new THREE.Vector3());
+  useFrame(({ camera, size }) => {
+    const group = groupRef.current;
+    if (!group) return;
+    const scale = worldUnitsPerPixel(camera, size.height, group.getWorldPosition(worldPosition.current)) * pixels;
+    if (Math.abs(group.scale.x - scale) > 1e-5) group.scale.setScalar(scale);
+  });
+  return <group ref={groupRef} position={[position.x, 0.06, position.z]} {...handlers}>
+    <mesh><sphereGeometry args={[1.9, 10, 8]} /><meshBasicMaterial transparent opacity={0} depthWrite={false} /></mesh>
+    {ring
+      ? <mesh rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}><ringGeometry args={[0.55, 1, 20]} /><meshBasicMaterial color={color} side={THREE.DoubleSide} depthTest={false} /></mesh>
+      : <mesh raycast={() => null}><sphereGeometry args={[1, 14, 10]} /><meshBasicMaterial color={color} depthTest={false} /></mesh>}
+  </group>;
+}
+
+/** Cantos da área selecionada: arrastar um canto muda a forma; arrastar o círculo do meio de um lado cria um canto novo. */
+function AreaVertexHandles({ area, vertices }: { area: ProjectScene['restrictedAreas'][number]; vertices: PointXZ[] }) {
+  const { vertexHandlers } = useSceneInteraction();
+  const original = area.vertices;
+  return <group>
+    {vertices.map((vertex, index) => <ScreenSizedHandle key={`corner-${index}`} position={vertex} pixels={7} color={palette.dark} ring={false}
+      handlers={vertexHandlers(area.id, { index, insert: false }, original[index] ?? vertex)} />)}
+    {vertices.length === original.length && original.map((vertex, index) => {
+      const next = original[(index + 1) % original.length];
+      const middle = { x: (vertex.x + next.x) / 2, z: (vertex.z + next.z) / 2 };
+      return <ScreenSizedHandle key={`middle-${index}`} position={middle} pixels={6} color={palette.green} ring
+        handlers={vertexHandlers(area.id, { index, insert: true }, middle)} />;
+    })}
   </group>;
 }
 
@@ -397,11 +471,12 @@ function PostObject({ post, maxPickWorldSize }: { post: Stanchion; maxPickWorldS
   const { selection, preview, multi } = useSceneInteraction();
   const handlers = useEntityHandlers({ kind: 'post', id: post.id }, true);
   const selected = (selection?.kind === 'post' && selection.id === post.id) || multi.has(post.id);
-  const delta = preview?.selection.kind === 'post' && preview.selection.id === post.id ? preview.delta : { x: 0, z: 0 };
+  const own = preview?.selection.kind === 'post' && preview.selection.id === post.id ? preview : null;
+  const delta = own ? own.delta : { x: 0, z: 0 };
   return <group position={[post.position.x + delta.x, 0, post.position.z + delta.z]} {...handlers}>
     <ScreenPickTarget position={[0, post.heightMeters / 2, 0]} maxWorldSize={maxPickWorldSize} />
-    <mesh position={[0, 0.035, 0]}><cylinderGeometry args={[post.baseRadiusMeters, post.baseRadiusMeters, 0.07, 20]} /><meshStandardMaterial color={palette.dark} /></mesh>
-    <mesh position={[0, post.heightMeters / 2, 0]}><cylinderGeometry args={[0.035, 0.045, post.heightMeters, 12]} /><meshStandardMaterial color={palette.green} /></mesh>
+    <mesh position={[0, 0.035, 0]}><cylinderGeometry args={[post.baseRadiusMeters, post.baseRadiusMeters, 0.07, 20]} /><meshStandardMaterial color={own?.invalid ? palette.alert : palette.dark} /></mesh>
+    <mesh position={[0, post.heightMeters / 2, 0]}><cylinderGeometry args={[0.035, 0.045, post.heightMeters, 12]} /><meshStandardMaterial color={own?.invalid ? palette.alert : palette.green} /></mesh>
     {selected && <>
       <mesh position={[0, 0.085, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}><torusGeometry args={[post.baseRadiusMeters + 0.055, 0.025, 8, 24]} /><meshBasicMaterial color={palette.dark} /></mesh>
       <mesh position={[0, post.heightMeters + 0.13, 0]} raycast={() => null}><sphereGeometry args={[0.07, 12, 10]} /><meshBasicMaterial color={palette.dark} /></mesh>
@@ -479,6 +554,8 @@ function PersonObject({ person, scene, maxPickWorldSize }: { person: ProjectScen
   const chainIndex = scene.queue.personIds.indexOf(person.id);
   const previous = chainIndex > 0 ? scene.people.find((item) => item.id === scene.queue.personIds[chainIndex - 1]) : undefined;
   const delta = personPreviewDelta(person, scene, previous, preview);
+  const invalid = preview?.invalid === true && preview.selection.kind === 'person' && (preview.selection.id === person.id || preview.selection.id === scene.queue.personIds[0]);
+  const bodyColor = invalid ? palette.alert : palette.person;
   const height = scene.simulation.personHeightMeters;
   const radius = scene.simulation.personRadiusMeters;
   const headRadius = Math.min(radius * 0.38, height * 0.085);
@@ -490,8 +567,8 @@ function PersonObject({ person, scene, maxPickWorldSize }: { person: ProjectScen
       <mesh position={[0, 0.035, 0]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}><ringGeometry args={[scene.simulation.personRadiusMeters + 0.035, scene.simulation.personRadiusMeters + 0.075, 24]} /><meshBasicMaterial color={palette.dark} side={THREE.DoubleSide} /></mesh>
       <mesh position={[0, scene.simulation.personHeightMeters + 0.1, 0]} raycast={() => null}><sphereGeometry args={[0.07, 12, 10]} /><meshBasicMaterial color={palette.dark} /></mesh>
     </>}
-    <mesh position={[0, height * 0.6, 0]} scale={[radius * 0.66, height * 0.19, radius * 0.46]}><sphereGeometry args={[1, 16, 12]} /><meshStandardMaterial color={palette.person} /></mesh>
-    <mesh position={[0, height * 0.385, 0]} scale={[radius * 0.48, height * 0.11, radius * 0.38]}><sphereGeometry args={[1, 14, 10]} /><meshStandardMaterial color={palette.person} /></mesh>
+    <mesh position={[0, height * 0.6, 0]} scale={[radius * 0.66, height * 0.19, radius * 0.46]}><sphereGeometry args={[1, 16, 12]} /><meshStandardMaterial color={bodyColor} /></mesh>
+    <mesh position={[0, height * 0.385, 0]} scale={[radius * 0.48, height * 0.11, radius * 0.38]}><sphereGeometry args={[1, 14, 10]} /><meshStandardMaterial color={bodyColor} /></mesh>
     {[-1, 1].map((side) => <group key={`leg-${side}`}>
       <mesh position={[side * radius * 0.28, height * 0.23, 0]}><cylinderGeometry args={[legRadius, legRadius * 0.9, legLength, 10]} /><meshStandardMaterial color={palette.dark} /></mesh>
       <mesh position={[side * radius * 0.28, height * 0.045, radius * 0.18]}><boxGeometry args={[radius * 0.34, height * 0.07, radius * 0.42]} /><meshStandardMaterial color={palette.dark} /></mesh>
@@ -503,8 +580,12 @@ function PersonObject({ person, scene, maxPickWorldSize }: { person: ProjectScen
 }
 
 function QueueObjects({ scene }: { scene: ProjectScene }) {
-  const posts = useMemo(() => new Map<string, Stanchion>(scene.posts.map((post) => [post.id, post])), [scene.posts]);
-  const { selection, onAppendPerson } = useSceneInteraction();
+  const { selection, onAppendPerson, preview } = useSceneInteraction();
+  // As fitas seguem o poste que está sendo arrastado.
+  const posts = useMemo(() => new Map<string, Stanchion>(scene.posts.map((post) => {
+    const moving = preview?.selection.kind === 'post' && preview.selection.id === post.id;
+    return [post.id, moving ? { ...post, position: { x: post.position.x + preview.delta.x, z: post.position.z + preview.delta.z } } : post];
+  })), [preview, scene.posts]);
   const pickSizes = useMemo(() => {
     type PickPoint = { kind: 'post' | 'person' | 'append'; id: string; position: PointXZ };
     const cellSize = 1;
@@ -698,9 +779,14 @@ function SceneContents({
   onMarquee,
   multiSelection,
   ghost,
+  canMoveEntity,
+  onEditAreaVertex,
+  canEditAreaVertex,
 }: SceneViewerProps) {
   const multi = useMemo(() => new Set(multiSelection ? [...multiSelection.posts, ...multiSelection.belts, ...multiSelection.areas, ...multiSelection.people] : []), [multiSelection]);
   const connected = useThree((state) => state.events.connected);
+  const camera = useThree((state) => state.camera);
+  const canvasElement = useThree((state) => state.gl.domElement);
   const [localSelection, setLocalSelection] = useState<EditorSelection | null>(null);
   const [preview, setPreview] = useState<DragPreview | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -730,17 +816,15 @@ function SceneContents({
     const session = dragSession.current;
     if (!session || session.pointerId !== pointerId) return wasDragPointer;
 
-    // Clear the session before releasing capture: release can synchronously or
-    // asynchronously produce lostpointercapture, and cancellation must never commit.
+    // O arraste não usa captura de ponteiro; cancelar nunca grava.
+    void releaseCapture;
     dragSession.current = null;
     setPreview(null);
     setDragging(false);
+    canvasElement.style.cursor = '';
     if (controlsRef.current) controlsRef.current.enabled = true;
-    if (releaseCapture) {
-      try { session.target.releasePointerCapture(pointerId); } catch { /* capture may already be released */ }
-    }
     return true;
-  }, []);
+  }, [canvasElement]);
   const cancelOtherGesture = useCallback((pointerId: number, releaseCapture: boolean) => {
     const area = areaGestureRef.current;
     if (area?.pointerId === pointerId) {
@@ -806,82 +890,157 @@ function SceneContents({
     setLocalSelection(next);
     onSelectEntity?.(next);
   }, [onSelectEntity]);
-  const handlers = useCallback((entity: EditorSelection, draggable = false): EntityHandlers => {
-    const stop = (event: ScenePointerEvent) => event.stopPropagation();
-    const intersection = (event: ScenePointerEvent): PointXZ | null => {
-      const { origin, direction } = event.ray;
-      if (Math.abs(direction.y) < 1e-8) return null;
-      const distance = -origin.y / direction.y;
-      if (distance < 0) return null;
-      return { x: origin.x + direction.x * distance, z: origin.z + direction.z * distance };
-    };
-    const release = (session: DragSession) => { try { session.target.releasePointerCapture(session.pointerId); } catch { /* capture may already be released */ } };
-    const finish = (event: ScenePointerEvent, commit: boolean) => {
-      stop(event);
-      const wasDragPointer = dragPointerIds.current.delete(event.pointerId);
-      if (commit && wasDragPointer) suppressedClickPointerIds.current.add(event.pointerId);
-      if (event.nativeEvent.type === 'pointercancel' && wasDragPointer) event.nativeEvent.stopImmediatePropagation();
+  const sceneRef = useRef(scene); sceneRef.current = scene;
+  const latest = useRef({ gridStep, onMoveEntity, canMoveEntity, onEditAreaVertex, canEditAreaVertex });
+  latest.current = { gridStep, onMoveEntity, canMoveEntity, onEditAreaVertex, canEditAreaVertex };
+  const canDrag = interactionMode !== 'navigate' && tool !== 'belt' && tool !== 'marquee' && tool !== 'template' && tool !== 'perimeter';
+
+  /** Ponto do piso (y = 0) sob o ponteiro, mesmo fora da planta. */
+  const floorAt = useCallback((clientX: number, clientY: number): PointXZ | null => {
+    const rect = canvasElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1), camera);
+    const { origin, direction } = ray.ray;
+    if (Math.abs(direction.y) < 1e-8) return null;
+    const distance = -origin.y / direction.y;
+    if (distance < 0) return null;
+    return { x: origin.x + direction.x * distance, z: origin.z + direction.z * distance };
+  }, [camera, canvasElement]);
+
+  const isValidDrag = useCallback((session: DragSession, target: PointXZ, delta: PointXZ): boolean => {
+    const { canMoveEntity: canMove, canEditAreaVertex: canEdit } = latest.current;
+    if (session.vertex) return canEdit ? canEdit(session.selection.id, session.vertex.index, session.vertex.insert, target) : true;
+    return canMove ? canMove(session.selection, delta) : true;
+  }, []);
+
+  const endDrag = useCallback((pointerId: number, commit: boolean) => {
+    const session = dragSession.current;
+    if (!session || session.pointerId !== pointerId) return;
+    dragSession.current = null;
+    dragPointerIds.current.delete(pointerId);
+    // Um arraste não vira clique no piso (que desmarcaria ou criaria um poste).
+    if (session.started) suppressedClickPointerIds.current.add(pointerId);
+    setPreview(null);
+    setDragging(false);
+    canvasElement.style.cursor = '';
+    if (controlsRef.current) controlsRef.current.enabled = true;
+    if (!commit || !session.started) return;
+    const moved = Math.abs(session.delta.x) > 1e-6 || Math.abs(session.delta.z) > 1e-6;
+    if (!moved && !session.vertex?.insert) return;
+    if (session.vertex) {
+      const position = { x: session.anchor.x + session.delta.x, z: session.anchor.z + session.delta.z };
+      latest.current.onEditAreaVertex?.(session.selection.id, session.vertex.index, session.vertex.insert, position);
+    } else latest.current.onMoveEntity?.(session.selection, session.delta);
+  }, [canvasElement]);
+
+  useEffect(() => {
+    const onMove = (event: PointerEvent) => {
       const session = dragSession.current;
       if (!session || session.pointerId !== event.pointerId) return;
-      const hit = intersection(event);
-      if (commit && hit) {
-        const rawDelta = { x: hit.x - session.start.x, z: hit.z - session.start.z };
-        session.delta = snapPoint(rawDelta, gridStep);
+      if (!session.started) {
+        if (Math.hypot(event.clientX - session.startClient.x, event.clientY - session.startClient.y) < DRAG_START_PIXELS) return;
+        session.started = true;
+        setDragging(true);
+        canvasElement.style.cursor = 'grabbing';
       }
-      dragSession.current = null;
-      setPreview(null);
-      setDragging(false);
-      if (controlsRef.current) controlsRef.current.enabled = true;
-      release(session);
-      if (commit && (Math.abs(session.delta.x) > 1e-5 || Math.abs(session.delta.z) > 1e-5)) onMoveEntity?.(session.selection, session.delta);
+      const hit = floorAt(event.clientX, event.clientY);
+      if (!hit) return;
+      // Segue o ponteiro e encaixa na grade a posição final, não o deslocamento.
+      const target = snapPoint({ x: session.anchor.x + hit.x - session.startFloor.x, z: session.anchor.z + hit.z - session.startFloor.z }, latest.current.gridStep ?? null);
+      const delta = { x: target.x - session.anchor.x, z: target.z - session.anchor.z };
+      session.delta = delta;
+      setPreview((current) => current && current.selection.id === session.selection.id && current.delta.x === delta.x && current.delta.z === delta.z
+        ? current
+        : { selection: session.selection, delta, invalid: !isValidDrag(session, target, delta), vertex: session.vertex ? { ...session.vertex, position: target } : null });
     };
+    const onUp = (event: PointerEvent) => endDrag(event.pointerId, true);
+    const onCancel = (event: PointerEvent) => endDrag(event.pointerId, false);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !dragSession.current) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      endDrag(dragSession.current.pointerId, false);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [canvasElement, endDrag, floorAt, isValidDrag]);
+
+  const beginDrag = useCallback((event: ScenePointerEvent, selection: EditorSelection, vertex: VertexDrag | null, anchor: PointXZ) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    // OrbitControls escuta o mesmo elemento depois do R3F: este ponteiro não é dele.
+    event.nativeEvent.stopImmediatePropagation();
+    const startFloor = floorAt(event.clientX, event.clientY);
+    if (!startFloor) return;
+    dragPointerIds.current.add(event.pointerId);
+    dragSession.current = { pointerId: event.pointerId, selection, vertex, startClient: { x: event.clientX, y: event.clientY }, startFloor, anchor, delta: { x: 0, z: 0 }, started: false };
+    if (controlsRef.current) controlsRef.current.enabled = false;
+  }, [floorAt]);
+
+  /** Ponto que vai para a grade quando o item é arrastado. */
+  const anchorOf = useCallback((entity: EditorSelection): PointXZ | null => {
+    const current = sceneRef.current;
+    if (entity.kind === 'post') return current.posts.find((post) => post.id === entity.id)?.position ?? null;
+    if (entity.kind === 'person') return current.people.find((person) => person.id === entity.id)?.position ?? null;
+    if (entity.kind === 'area') return current.restrictedAreas.find((area) => area.id === entity.id)?.vertices[0] ?? null;
+    return null;
+  }, []);
+
+  const hover = useCallback((on: boolean) => {
+    if (dragSession.current?.started) return;
+    canvasElement.style.cursor = on ? 'grab' : '';
+  }, [canvasElement]);
+
+  const handlers = useCallback((entity: EditorSelection, draggable = false): EntityHandlers => {
+    const stop = (event: ScenePointerEvent) => event.stopPropagation();
+    const movable = draggable && canDrag;
     return {
       onPointerDown: (event: ScenePointerEvent) => {
         suppressedClickPointerIds.current.delete(event.pointerId);
         stop(event);
         select(entity);
-        if (!draggable || interactionMode === 'navigate' || tool === 'belt' || tool === 'marquee' || tool === 'template') return;
-        // OrbitControls listens on this same DOM target after R3F. Keep a drag
-        // pointer out of its pointer tracking so cancel has no unmatched release.
-        event.nativeEvent.stopImmediatePropagation();
-        dragPointerIds.current.add(event.pointerId);
-        const hit = intersection(event);
-        if (!hit) return;
-        const target = event.target as PointerCaptureTarget | null;
-        if (!target || !('setPointerCapture' in target)) return;
-        const session: DragSession = { selection: entity, delta: { x: 0, z: 0 }, start: { x: hit.x, z: hit.z }, pointerId: event.pointerId, target };
-        try {
-          target.setPointerCapture(event.pointerId);
-        } catch (error) {
-          // R3F records capture before calling the browser API; unwind that
-          // record if a synthetic or otherwise inactive pointer is rejected.
-          try { target.releasePointerCapture(event.pointerId); } catch (cleanupError) {
-            if (!(cleanupError instanceof Error && cleanupError.name === 'NotFoundError')) console.error('Falha ao limpar captura de ponteiro da cena.', cleanupError);
-          }
-          dragPointerIds.current.delete(event.pointerId);
-          console.warn('Arraste da cena cancelado: o navegador não concedeu captura do ponteiro.', error);
-          return;
-        }
-        dragSession.current = session;
-        if (controlsRef.current) controlsRef.current.enabled = false;
-        setDragging(true);
+        if (!movable) return;
+        const anchor = anchorOf(entity);
+        if (anchor) beginDrag(event, entity, null, anchor);
       },
-      onPointerMove: (event: ScenePointerEvent) => {
-        stop(event);
-        const session = dragSession.current;
-        if (!session || session.pointerId !== event.pointerId) return;
-        const hit = intersection(event);
-        if (!hit) return;
-        const rawDelta = { x: hit.x - session.start.x, z: hit.z - session.start.z };
-        session.delta = snapPoint(rawDelta, gridStep);
-        setPreview({ selection: session.selection, delta: session.delta });
-      },
-      onPointerUp: (event: ScenePointerEvent) => finish(event, true),
-      onPointerCancel: (event: ScenePointerEvent) => finish(event, false),
-      onLostPointerCapture: (event: ScenePointerEvent) => finish(event, false),
+      onPointerMove: stop,
+      onPointerUp: stop,
+      onPointerOver: (event: ScenePointerEvent) => { stop(event); if (movable) hover(true); },
+      onPointerOut: () => { if (movable) hover(false); },
       onClick: (event: ThreeEvent<MouseEvent>) => event.stopPropagation(),
     };
-  }, [gridStep, interactionMode, onMoveEntity, select, tool]);
+  }, [anchorOf, beginDrag, canDrag, hover, select]);
+
+  const vertexHandlers = useCallback((areaId: string, vertex: VertexDrag, anchor: PointXZ): EntityHandlers => {
+    const stop = (event: ScenePointerEvent) => event.stopPropagation();
+    const area: EditorSelection = { kind: 'area', id: areaId };
+    return {
+      onPointerDown: (event: ScenePointerEvent) => {
+        suppressedClickPointerIds.current.delete(event.pointerId);
+        stop(event);
+        beginDrag(event, area, vertex, anchor);
+      },
+      onPointerMove: stop,
+      onPointerUp: stop,
+      onPointerOver: (event: ScenePointerEvent) => { stop(event); hover(true); },
+      onPointerOut: () => hover(false),
+      onClick: (event: ThreeEvent<MouseEvent>) => event.stopPropagation(),
+    };
+  }, [beginDrag, hover]);
+
+  // Trocar para Navegar ou outra ferramenta no meio do arraste cancela.
+  useEffect(() => {
+    if (!canDrag && dragSession.current) endDrag(dragSession.current.pointerId, false);
+    if (!canDrag) canvasElement.style.cursor = '';
+  }, [canDrag, canvasElement, endDrag]);
   const perimeterHandlers = useCallback((id: string, original: PointXZ) => {
     const positionOnPlane = (event: ScenePointerEvent): PointXZ | null => {
       const { origin, direction } = event.ray;
@@ -960,6 +1119,8 @@ function SceneContents({
       controlsRef,
       select,
       handlers,
+      vertexHandlers,
+      canDrag,
       tool,
       interactionMode,
       gridStep,
@@ -980,6 +1141,8 @@ function SceneContents({
       controlsRef,
       select,
       handlers,
+      vertexHandlers,
+      canDrag,
       tool,
       interactionMode,
       gridStep,
@@ -1003,13 +1166,9 @@ function SceneContents({
     }
   });
   useEffect(() => () => {
-    const session = dragSession.current;
     dragSession.current = null;
     dragPointerIds.current.clear();
     suppressedClickPointerIds.current.clear();
-    if (session) {
-      releasePointerCapture(session.target, session.pointerId);
-    }
     const area = areaGestureRef.current; areaGestureRef.current = null;
     if (area) releasePointerCapture(area.target, area.pointerId);
     const perimeter = perimeterSession.current; perimeterSession.current = null;

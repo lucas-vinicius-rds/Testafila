@@ -41,6 +41,14 @@ export interface SceneViewerProps {
   onSelectEntity?: (selection: EditorSelection | null) => void;
   /** Delta XZ em metros desde o início do arraste; aplicado somente ao soltar. */
   onMoveEntity?: (selection: EditorSelection, delta: PointXZ) => void;
+  /** Durante o arraste: a posição seria aceita? Se não, o item aparece na cor de alerta. */
+  canMoveEntity?: (selection: EditorSelection, delta: PointXZ) => boolean;
+  /**
+   * Canto de área arrastado e solto: move o canto `index`, ou, com `insert`,
+   * cria um canto novo entre `index` e o seguinte.
+   */
+  onEditAreaVertex?: (areaId: string, index: number, insert: boolean, position: PointXZ) => void;
+  canEditAreaVertex?: (areaId: string, index: number, insert: boolean, position: PointXZ) => boolean;
   tool?: CanvasTool;
   cameraAction?: { id: number; type: CameraActionType };
   onRegisterFloorProjector?: (projector: FloorProjector | null) => void;

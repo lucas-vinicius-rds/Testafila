@@ -41,7 +41,7 @@ function Note({ children }: { children: ReactNode }) {
 
 function MoveButton({ active, onToggle }: { active: boolean; onToggle: () => void }) {
   return (
-    <button className="button-secondary" type="button" onClick={onToggle} aria-pressed={active}>
+    <button className="button-secondary" type="button" onClick={onToggle} aria-pressed={active} title="Mover para um ponto do piso (atalho M). Também dá para arrastar o item.">
       <ArrowsOutCardinal size={16} weight="bold" aria-hidden="true" />
       <span>{active ? "Toque no piso para mover" : "Mover"}</span>
     </button>
@@ -67,7 +67,7 @@ function DeleteAction({ label, question, onConfirm }: { label: string; question:
   const [confirming, setConfirming] = useState(false);
   if (!confirming) {
     return (
-      <button className="queue-danger-button" type="button" onClick={() => setConfirming(true)}>
+      <button className="queue-danger-button" type="button" onClick={() => setConfirming(true)} title="Apagar (atalho Delete, sem confirmação; Ctrl+Z desfaz)">
         <Trash size={16} weight="bold" aria-hidden="true" />
         <span>{label}</span>
       </button>
@@ -151,15 +151,44 @@ export function BeltInspector({ onClose, onDelete }: Common & { belt: Belt }) {
   );
 }
 
-export function AreaInspector({ area, distances, moveActive, onToggleMove, onRotate, onClose, onDelete }: Common & {
+export function AreaInspector({ area, distances, moveActive, onToggleMove, onRotate, onRename, onRemoveVertex, onClose, onDelete }: Common & {
   area: RestrictedArea;
   distances: AreaWallDistances | null;
   moveActive: boolean;
   onToggleMove: () => void;
   onRotate: (radians: number) => void;
+  onRename: (name: string) => void;
+  onRemoveVertex: (index: number) => void;
 }) {
+  const [name, setName] = useState(area.name);
   return (
     <Panel label="Área restrita selecionada" kind="area" title={area.name} subtitle="Obstáculo para fila e fitas" onClose={onClose}>
+      <label className="area-name-field">
+        Nome
+        <input
+          value={name}
+          maxLength={80}
+          onChange={(event) => setName(event.target.value)}
+          onBlur={() => { if (name.trim()) onRename(name); else setName(area.name); }}
+          onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") { setName(area.name); event.currentTarget.blur(); } }}
+        />
+      </label>
+      <Note>Arraste a área para mover. Arraste os pontos escuros para mudar a forma; o círculo verde no meio de um lado cria um canto novo.</Note>
+      <details className="area-corners">
+        <summary>{area.vertices.length} cantos</summary>
+        <ol>
+          {area.vertices.map((vertex, index) => (
+            <li key={vertex.id}>
+              <span>Canto {index + 1}: {formatMeters(vertex.x)} m, {formatMeters(vertex.z)} m</span>
+              {area.vertices.length > 3 && (
+                <button type="button" className="button-quiet" onClick={() => onRemoveVertex(index)} aria-label={`Remover canto ${index + 1}`}>
+                  <X size={14} weight="bold" aria-hidden="true" />
+                </button>
+              )}
+            </li>
+          ))}
+        </ol>
+      </details>
       {distances?.areaId === area.id ? (
         <div className="area-wall-metrics" aria-label="Distâncias até paredes externas">
           <h4>Distâncias até as paredes</h4>

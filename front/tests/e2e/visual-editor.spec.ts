@@ -66,7 +66,6 @@ test('medidas: fila ligada, fita, área, cancelamento e salvar/reabrir sem login
   await post.click(); await touchFloor(page, 8, 2);
   await page.getByRole('button', { name: 'Conectar postes com fita' }).click();
   await touchFloor(page, 2, 2, 0.475); await touchFloor(page, 8, 2, 0.475);
-  await page.getByRole('button', { name: 'Conectar', exact: true }).click();
   await page.getByRole('button', { name: 'Área restrita', exact: true }).click();
   await dragFloor(page, [1, 4.5], [2, 5.5]);
   await page.getByRole('button', { name: 'Usar área', exact: true }).click();
@@ -127,11 +126,11 @@ test('montagem AR real com sessão simulada entrega planta ao editor e salva web
   }
   await page.getByRole('button', { name: 'Fechar planta', exact: true }).click();
   await page.getByRole('button', { name: 'Montar na câmera', exact: true }).click();
-  await page.getByRole('button', { name: 'Próxima', exact: true }).click();
+  await page.getByRole('button', { name: 'Sem áreas: ir para os postes', exact: true }).click();
   await page.evaluate(() => { (window as any).__xr.hit = { x: 3, y: 0, z: 3 }; });
   await settled(page); await page.getByRole('button', { name: 'Colocar poste', exact: true }).click();
-  await page.getByRole('button', { name: 'Próxima', exact: true }).click();
-  await page.getByRole('button', { name: 'Próxima', exact: true }).click();
+  await page.getByRole('button', { name: 'Próxima: fitas', exact: true }).click();
+  await page.getByRole('button', { name: 'Próxima: pessoas', exact: true }).click();
   await page.evaluate(() => { (window as any).__xr.hit = { x: 6, y: 0, z: 7 }; });
   await settled(page); await page.getByRole('button', { name: 'Colocar primeira pessoa', exact: true }).click();
   await page.getByRole('button', { name: '+1 pessoa', exact: true }).click();

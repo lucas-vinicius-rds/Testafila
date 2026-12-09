@@ -83,6 +83,7 @@ function previewTemplate(base: ProjectScene, draft: TemplateDraft): TemplatePrev
 }
 
 const selectionLabels: Record<EditorSelection["kind"], string> = { post: "Poste", person: "Pessoa", belt: "Fita", area: "Área restrita", route: "Percurso" };
+const movedText: Record<EditorSelection["kind"], string> = { post: "Poste movido.", person: "Pessoa movida.", belt: "Fita movida.", area: "Área movida.", route: "Percurso movido." };
 
 function newId(prefix: string): string { return `${prefix}-${crypto.randomUUID()}`; }
 function groupSize(ids: GroupIds): number { return ids.posts.length + ids.belts.length + ids.areas.length + ids.people.length; }
@@ -328,21 +329,62 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
     setError("");
   }, [multiSelection, pendingBelt, run, scene.belts, tool]);
 
-  const handleMove = useCallback((entity: EditorSelection, delta: PointXZ) => {
+  /** Comando que desloca um item; o mesmo serve ao arraste, à validação durante o arraste e às setas. */
+  const moveCommand = useCallback((entity: EditorSelection, delta: PointXZ): QueueCommand | null => {
     if (entity.kind === "post") {
       const item = scene.posts.find((post) => post.id === entity.id);
-      if (item) run({ type: "post:move", id: item.id, position: { x: item.position.x + delta.x, z: item.position.z + delta.z } }, "Poste movido.");
-      return;
+      return item ? { type: "post:move", id: item.id, position: { x: item.position.x + delta.x, z: item.position.z + delta.z } } : null;
     }
     if (entity.kind === "person") {
       const item = scene.people.find((person) => person.id === entity.id);
-      if (item) run({ type: "person:move", id: item.id, position: { x: item.position.x + delta.x, z: item.position.z + delta.z } }, "Pessoa movida.");
-      return;
+      return item ? { type: "person:move", id: item.id, position: { x: item.position.x + delta.x, z: item.position.z + delta.z } } : null;
     }
-    if (entity.kind === "area") {
-      run({ type: "area:move", id: entity.id, delta }, "Área movida.");
-    }
-  }, [run, scene]);
+    if (entity.kind === "area") return { type: "area:move", id: entity.id, delta };
+    return null;
+  }, [scene]);
+
+  const handleMove = useCallback((entity: EditorSelection, delta: PointXZ) => {
+    const command = moveCommand(entity, delta);
+    if (command) run(command, movedText[entity.kind]);
+  }, [moveCommand, run]);
+
+  const canMoveEntity = useCallback((entity: EditorSelection, delta: PointXZ) => {
+    const command = moveCommand(entity, delta);
+    return command ? applyQueueCommand(scene, command).valid : false;
+  }, [moveCommand, scene]);
+
+  /** Canto de área movido, ou um canto novo no meio de um lado. */
+  const areaVertexCommand = useCallback((areaId: string, index: number, insert: boolean, position: PointXZ): QueueCommand | null => {
+    const area = scene.restrictedAreas.find((item) => item.id === areaId);
+    if (!area || !area.vertices[index]) return null;
+    const vertices = insert
+      ? [...area.vertices.slice(0, index + 1), { id: newId("vertex"), ...position }, ...area.vertices.slice(index + 1)]
+      : area.vertices.map((vertex, i) => i === index ? { ...vertex, x: position.x, z: position.z } : vertex);
+    return { type: "area:update", area: { ...area, vertices } };
+  }, [scene]);
+
+  const editAreaVertex = useCallback((areaId: string, index: number, insert: boolean, position: PointXZ) => {
+    const command = areaVertexCommand(areaId, index, insert, position);
+    if (command) run(command, insert ? "Canto acrescentado à área." : "Canto da área ajustado.");
+  }, [areaVertexCommand, run]);
+
+  const canEditAreaVertex = useCallback((areaId: string, index: number, insert: boolean, position: PointXZ) => {
+    const command = areaVertexCommand(areaId, index, insert, position);
+    return command ? applyQueueCommand(scene, command).valid : false;
+  }, [areaVertexCommand, scene]);
+
+  function removeAreaVertex(areaId: string, index: number) {
+    const area = scene.restrictedAreas.find((item) => item.id === areaId);
+    if (!area) return;
+    if (area.vertices.length <= 3) { setError("A área precisa de pelo menos 3 cantos."); return; }
+    run({ type: "area:update", area: { ...area, vertices: area.vertices.filter((_, i) => i !== index) } }, "Canto removido da área.");
+  }
+
+  function renameArea(area: RestrictedArea, name: string) {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === area.name) return;
+    run({ type: "area:update", area: { ...area, name: trimmed.slice(0, 80) } }, "Nome da área atualizado.");
+  }
 
   const registerProjector = useCallback((next: FloorProjector | null) => setProjector(() => next), []);
   const onAreaDraw = useCallback((start: PointXZ, end: PointXZ) => {
@@ -590,6 +632,73 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
     }
   }
 
+  function nudgeSelection(dx: number, dz: number, step: number) {
+    if (multiSelection) { transformGroup(0, { x: dx * step, z: dz * step }, "Grupo movido."); return; }
+    if (!selection) return;
+    const command = moveCommand(selection, { x: dx * step, z: dz * step });
+    if (command) run(command, movedText[selection.kind]);
+  }
+
+  function rotateSelection(radians: number) {
+    if (multiSelection) { transformGroup(radians, { x: 0, z: 0 }, "Grupo girado."); return; }
+    if (selectedArea) run({ type: "area:rotate", id: selectedArea.id, angleRadians: radians }, "Área girada.");
+    else if (selectedPerson) run({ type: "person:rotate", id: selectedPerson.id, yawRadians: selectedPerson.yawRadians + radians }, "Pessoa girada.");
+  }
+
+  /** Esc desfaz o passo mais recente em andamento, do mais específico ao mais geral. */
+  function cancelCurrent() {
+    if (moveSelectedMode) { setMoveSelectedMode(false); return; }
+    if (groupMoveMode) { setGroupMoveMode(false); return; }
+    if (templateDraft) { cancelTemplate(); return; }
+    if (areaDraft) { setAreaDraft(null); return; }
+    if (pendingBelt) { setPendingBelt(null); setMessage("Ligação encerrada."); return; }
+    if (multiSelection) { setMultiSelection(null); return; }
+    if (selection) { setSelection(null); return; }
+    if (tool !== "select") setTool("select");
+  }
+
+  const shortcutRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  shortcutRef.current = (event: KeyboardEvent) => {
+    const target = event.target as HTMLElement | null;
+    if (target && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))) return;
+    if (event.altKey) return;
+    const key = event.key.toLowerCase();
+    const command = event.ctrlKey || event.metaKey;
+    if (command) {
+      if (key === "z" && !event.shiftKey) { event.preventDefault(); undo(); }
+      else if ((key === "z" && event.shiftKey) || key === "y") { event.preventDefault(); redo(); }
+      else if (key === "d" && multiSelection) { event.preventDefault(); duplicateGroup(); }
+      return;
+    }
+    if (key === "escape") { cancelCurrent(); return; }
+    if (interactionMode === "navigate") return;
+    if (key === "delete" || key === "backspace") {
+      if (multiSelection) { event.preventDefault(); removeGroup(); }
+      else if (selection) { event.preventDefault(); removeSelection(); }
+      return;
+    }
+    if (key === "m") {
+      if (multiSelection) { setGroupMoveMode((on) => !on); return; }
+      if (selection && selection.kind !== "belt" && selection.kind !== "route") {
+        setMoveSelectedMode((on) => !on);
+        setMessage("Toque no piso onde o item deve ficar, ou arraste o item. Esc cancela.");
+      }
+      return;
+    }
+    if (key === "r") { rotateSelection(event.shiftKey ? -Math.PI / 12 : Math.PI / 12); return; }
+    const arrows: Record<string, [number, number]> = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] };
+    const arrow = arrows[key];
+    if (arrow && (selection || multiSelection)) {
+      event.preventDefault();
+      nudgeSelection(arrow[0], arrow[1], event.shiftKey ? 1 : gridStep ?? 0.1);
+    }
+  };
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => shortcutRef.current(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
   const sceneElement = (
     <div className="scene-frame-container" style={{ position: "relative", width: "100%", height: "100%" }}>
       <ScenePreview
@@ -600,6 +709,9 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
         gridStep={gridStep}
         onSelectEntity={handleSelect}
         onMoveEntity={handleMove}
+        canMoveEntity={canMoveEntity}
+        onEditAreaVertex={editAreaVertex}
+        canEditAreaVertex={canEditAreaVertex}
         onFloorPoint={handleFloorPoint}
         // Com Mover ativo, o piso precisa aceitar o toque em qualquer ferramenta.
         tool={moveSelectedMode ? "post" : tool}
@@ -876,6 +988,22 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
               : "Toque em qualquer objeto para ver ações e medidas."}
           </p>
 
+          {!compactLayout && (
+            <details className="editor-shortcuts">
+              <summary>Atalhos de teclado</summary>
+              <dl>
+                <div><dt>Arrastar</dt><dd>mover o item (segue o mouse e encaixa na grade)</dd></div>
+                <div><dt>Setas</dt><dd>ajustar a posição um passo da grade; com Shift, 1 m</dd></div>
+                <div><dt>M</dt><dd>mover para o ponto clicado no piso</dd></div>
+                <div><dt>Delete</dt><dd>apagar a seleção</dd></div>
+                <div><dt>R / Shift+R</dt><dd>girar 15° (pessoa, área ou grupo)</dd></div>
+                <div><dt>Ctrl+Z / Ctrl+Y</dt><dd>desfazer / refazer</dd></div>
+                <div><dt>Ctrl+D</dt><dd>duplicar o grupo selecionado</dd></div>
+                <div><dt>Esc</dt><dd>cancelar o arraste ou a ação em andamento</dd></div>
+              </dl>
+            </details>
+          )}
+
           {areaDraft && (
             <div className="pending-area-actions" role="group" aria-label="Confirmar área desenhada">
               <span>Prévia da área</span>
@@ -965,12 +1093,14 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
           {selectedBelt && <BeltInspector key={selectedBelt.id} belt={selectedBelt} onClose={() => setSelection(null)} onDelete={removeSelection} />}
           {selectedArea && (
             <AreaInspector
-              key={selectedArea.id}
+              key={`${selectedArea.id}-${selectedArea.name}`}
               area={selectedArea}
               distances={areaDistances}
               moveActive={moveSelectedMode}
               onToggleMove={() => setMoveSelectedMode((current) => !current)}
               onRotate={(radians) => run({ type: "area:rotate", id: selectedArea.id, angleRadians: radians }, "Área girada.")}
+              onRename={(name) => renameArea(selectedArea, name)}
+              onRemoveVertex={(index) => removeAreaVertex(selectedArea.id, index)}
               onClose={() => setSelection(null)}
               onDelete={removeSelection}
             />
