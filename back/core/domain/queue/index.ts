@@ -516,6 +516,11 @@ const FILL_CORRIDOR_EXIT_MARGIN_METERS = 0.3;
 export const OPEN_FILL_DEFAULT_PEOPLE = 20;
 /** Quanto vale cada metro de folga em radianos de desvio: mantém a fila no meio do corredor. */
 const FILL_CENTERING_WEIGHT = 1.5;
+/**
+ * Passos seguidos com um dos lados aberto que ainda contam como corredor: cobre a
+ * curva de um zigue-zague. Passou disso, a fila saiu do corredor e para.
+ */
+const FILL_CORRIDOR_OPEN_STEPS = 2;
 
 /** Distância livre até a parede, área, poste ou fita mais próxima, limitada ao teto. */
 function obstacleClearance(point: PointXZ, scene: ProjectScene): number {
@@ -533,6 +538,40 @@ function obstacleClearance(point: PointXZ, scene: ProjectScene): number {
 }
 
 /**
+ * Folga de cada lado de quem anda na direção `heading`: só conta o obstáculo que está
+ * ao lado (até 45° da perpendicular), não o que está à frente ou atrás. Uma parede de
+ * um lado só não é corredor; fitas ou paredes dos dois lados são.
+ */
+function sideClearances(point: PointXZ, heading: number, scene: ProjectScene): { left: number; right: number } {
+  const dirX = Math.sin(heading); const dirZ = Math.cos(heading);
+  let left = FILL_CLEARANCE_CAP_METERS; let right = FILL_CLEARANCE_CAP_METERS;
+  const consider = (closest: PointXZ, gap: number) => {
+    const vx = closest.x - point.x; const vz = closest.z - point.z;
+    const along = vx * dirX + vz * dirZ;
+    const lateral = dirX * vz - dirZ * vx;
+    if (Math.abs(lateral) <= EPSILON || Math.abs(along) > Math.abs(lateral)) return;
+    if (lateral > 0) left = Math.min(left, gap); else right = Math.min(right, gap);
+  };
+  const segment = (start: PointXZ, end: PointXZ) => {
+    const hit = distancePointToSegment(point, start, end);
+    consider(hit.closestPoint, hit.distance);
+  };
+  for (const [start, end] of polygonEdges(scene.environment.perimeter)) segment(start, end);
+  for (const area of scene.restrictedAreas) for (const [start, end] of polygonEdges(area.vertices)) segment(start, end);
+  for (const post of scene.posts) consider(post.position, distance(point, post.position) - post.baseRadiusMeters);
+  for (const belt of scene.belts) {
+    const [start, end] = beltEndpoints(scene, belt);
+    if (start && end) segment(start, end);
+  }
+  return { left, right };
+}
+
+function boundedOnBothSides(point: PointXZ, heading: number, scene: ProjectScene): boolean {
+  const { left, right } = sideClearances(point, heading, scene);
+  return left < FILL_CLEARANCE_CAP_METERS - EPSILON && right < FILL_CLEARANCE_CAP_METERS - EPSILON;
+}
+
+/**
  * Caminha a partir da última pessoa da cadeia, sempre para trás dela. A cada passo
  * testa direções até 90° da atual e fica com a que desvia menos e mais se afasta dos
  * obstáculos. Assim a fila segue pelo meio de corredores de fitas (reta, L, U,
@@ -546,9 +585,11 @@ function fillChain(scene: ProjectScene, idPrefix: string, requested: number | un
   // Direção de caminhada = costas da última pessoa.
   let heading = Math.atan2(-Math.sin(last.yawRadians), -Math.cos(last.yawRadians));
   let lastTurn = 0;
-  // Começando entre fitas ou paredes, preenche o corredor e para ao sair dele.
+  // Começando entre fitas ou paredes dos dois lados, preenche o corredor e para ao
+  // sair dele. Perto de uma parede só, a fila é aberta: segue o limite padrão.
   let widest = obstacleClearance(last.position, scene);
-  const inCorridor = widest < FILL_CLEARANCE_CAP_METERS - EPSILON;
+  const inCorridor = boundedOnBothSides(last.position, heading, scene);
+  let openSteps = 0;
   const limit = Math.min(requested ?? (inCorridor ? MAX_FILL_PEOPLE : OPEN_FILL_DEFAULT_PEOPLE), MAX_FILL_PEOPLE, MAX_PEOPLE - scene.people.length);
   const step = (angle: number): PointXZ => ({ x: last.position.x + Math.sin(angle) * spacing, z: last.position.z + Math.cos(angle) * spacing });
 
@@ -564,6 +605,14 @@ function fillChain(scene: ProjectScene, idPrefix: string, requested: number | un
     }
     if (!best) break;
     if (inCorridor && best.clearance > widest + FILL_CORRIDOR_EXIT_MARGIN_METERS) break;
+    if (inCorridor) {
+      openSteps = boundedOnBothSides(step(best.angle), best.angle, scene) ? 0 : openSteps + 1;
+      if (openSteps > FILL_CORRIDOR_OPEN_STEPS) {
+        // Os passos já dados com um lado aberto também ficaram fora do corredor.
+        added.splice(added.length - (openSteps - 1));
+        break;
+      }
+    }
     widest = Math.max(widest, best.clearance);
     if (best.turn !== 0) lastTurn = Math.sign(best.turn);
     const position = step(best.angle);

@@ -117,6 +117,27 @@ describe('queue:fill', () => {
     assert.equal(getChainPeople(apply(open, { type: 'queue:fill', idPrefix: 'p-' })).length, 1 + OPEN_FILL_DEFAULT_PEOPLE);
   });
 
+  it('near a single wall it is an open queue, not a corridor that fills the room', () => {
+    for (const [x, z, yaw] of [[5, 0.9, Math.PI], [0.6, 7, 0], [5, 7.4, Math.PI / 2]] as const) {
+      let scene = room(10, 8);
+      scene = apply(scene, { type: 'person:add', person: { id: 'head', routeId: null, distanceAlongRouteMeters: null, position: { x, z }, yawRadians: yaw } });
+      const chain = getChainPeople(apply(scene, { type: 'queue:fill', idPrefix: 'p-' }));
+      assert.ok(chain.length <= 1 + OPEN_FILL_DEFAULT_PEOPLE, `(${x}, ${z}): ${chain.length} pessoas`);
+    }
+  });
+
+  it('stops where a corridor ends, even when a wall keeps going beside it', () => {
+    // Corredor entre a parede (x = 0) e uma fita em x = 1,1 m, de z = 1 a 4 m.
+    let scene = room(10, 8);
+    const posts = [[1.1, 1], [1.1, 4]].map(([x, z], i) => ({ id: `post-${i}`, position: { x: x!, z: z! }, heightMeters: 0.95, baseRadiusMeters: 0.08 }));
+    scene = apply(scene, { type: 'layout:add', posts, belts: [{ id: 'belt-a', fromPostId: 'post-0', toPostId: 'post-1', heightMeters: 0.86 }] });
+    // Primeira pessoa no começo do corredor, de costas para ele (anda em +z).
+    scene = apply(scene, { type: 'person:add', person: { id: 'head', routeId: null, distanceAlongRouteMeters: null, position: { x: 0.55, z: 1.3 }, yawRadians: Math.PI } });
+    const chain = getChainPeople(apply(scene, { type: 'queue:fill', idPrefix: 'p-' }));
+    assert.ok(chain.length >= 3, `só ${chain.length}`);
+    assert.ok(chain.every((p) => p.position.z <= 4 + 0.8 && p.position.x < 1.1), `saiu do corredor: ${chain.length} pessoas`);
+  });
+
   it('refuses to fill without a first person or with no room behind', () => {
     assert.equal(applyQueueCommand(room(), { type: 'queue:fill', idPrefix: 'p-' }).valid, false);
     let scene = room(2, 2);
