@@ -10,6 +10,7 @@ import { createMeasureLabels, type Segment } from './measure-labels.ts';
 const FLOOR_LIFT_METERS = 0.012;
 const PREVIEW_LIFT_METERS = 0.012;
 const RETICLE_SETTLING_OPACITY = 0.4;
+const BELT_LABEL_LIFT_METERS = 0.1;
 
 export type AssemblyScene = XrSessionRuntime & Readonly<{
   sync: (view: SceneLayersView, alignment: SessionAlignmentState | null) => void;
@@ -26,6 +27,19 @@ function consecutive(points: readonly PointXZ[], closed: boolean): Segment[] {
   const segments: Segment[] = [];
   for (let index = 0; index + 1 < points.length; index += 1) segments.push([points[index], points[index + 1]]);
   if (closed && points.length > 2) segments.push([points[points.length - 1], points[0]]);
+  return segments;
+}
+
+/** One measure per belt, just above it: the real distance between its two posts. */
+function beltSegments(scene: SceneLayersView['scene']): Segment[] {
+  if (!scene) return [];
+  const posts = new Map(scene.posts.map((post) => [post.id, post.position]));
+  const segments: Segment[] = [];
+  for (const belt of scene.belts) {
+    const from = posts.get(belt.fromPostId);
+    const to = posts.get(belt.toPostId);
+    if (from && to && Math.hypot(to.x - from.x, to.z - from.z) > 0) segments.push([from, to, belt.heightMeters + BELT_LABEL_LIFT_METERS]);
+  }
   return segments;
 }
 
@@ -95,7 +109,7 @@ export function createAssemblyScene(canvas: HTMLCanvasElement): AssemblyScene {
     },
     sync: (view, alignment) => {
       layers.sync(view);
-      labels.setSegments([...consecutive(view.scene?.environment.perimeter ?? [], true), ...consecutive(view.draft, false)]);
+      labels.setSegments([...consecutive(view.scene?.environment.perimeter ?? [], true), ...consecutive(view.draft, false), ...beltSegments(view.scene)]);
       layers.root.visible = alignment !== null;
       if (!alignment) return;
       // Marks stay at the height they were made at: seen from where the user

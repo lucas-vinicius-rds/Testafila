@@ -9,7 +9,8 @@ const metersFormat = new Intl.NumberFormat('pt-BR', { minimumFractionDigits: 2, 
 
 type Label = Readonly<{ sprite: THREE.Sprite; context: CanvasRenderingContext2D; texture: THREE.CanvasTexture; material: THREE.SpriteMaterial }> & { text: string };
 
-export type Segment = readonly [PointXZ, PointXZ];
+/** Two ends on the floor plan and, optionally, the height to show the measure at (a belt's height). */
+export type Segment = readonly [PointXZ, PointXZ] | readonly [PointXZ, PointXZ, number];
 
 export type MeasureLabels = Readonly<{
   setLive: (from: PointXZ | null, to: PointXZ | null) => void;
@@ -35,9 +36,9 @@ function createLabel(parent: THREE.Object3D): Label | null {
   return { sprite, context, texture, material, text: '' };
 }
 
-function show(label: Label, from: PointXZ, to: PointXZ) {
+function show(label: Label, from: PointXZ, to: PointXZ, liftMeters = LABEL_LIFT_METERS) {
   label.sprite.visible = true;
-  label.sprite.position.set((from.x + to.x) / 2, LABEL_LIFT_METERS, (from.z + to.z) / 2);
+  label.sprite.position.set((from.x + to.x) / 2, liftMeters, (from.z + to.z) / 2);
   const text = `${metersFormat.format(Math.hypot(to.x - from.x, to.z - from.z))} m`;
   if (text === label.text) return;
   label.text = text;
@@ -73,7 +74,7 @@ export function createMeasureLabels(parent: THREE.Object3D): MeasureLabels {
       }
       pool.forEach((label, index) => {
         const segment = segments[index];
-        if (segment) show(label, segment[0], segment[1]);
+        if (segment) show(label, segment[0], segment[1], segment[2]);
         else label.sprite.visible = false;
       });
     },

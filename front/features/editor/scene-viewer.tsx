@@ -245,12 +245,19 @@ function DraftArea({ vertices }: { vertices: PointXZ[] }) {
   </group>;
 }
 
+/** Medida de cada fita, logo acima dela: a distância real entre os dois postes. */
+const BELT_LABEL_LIFT_METERS = 0.14;
+
 function DraftBelt({ from, to }: { from: Stanchion; to: Stanchion }) {
   const dx = to.position.x - from.position.x; const dz = to.position.z - from.position.z;
   const length = Math.hypot(dx, dz);
-  return <mesh position={[(from.position.x + to.position.x) / 2, 0.72, (from.position.z + to.position.z) / 2]} rotation={[0, -Math.atan2(dz, dx), 0]} raycast={() => null}>
-    <boxGeometry args={[length, 0.035, 0.025]} /><meshBasicMaterial color={palette.green} transparent opacity={0.52} />
-  </mesh>;
+  const center: [number, number, number] = [(from.position.x + to.position.x) / 2, 0.72, (from.position.z + to.position.z) / 2];
+  return <group>
+    <mesh position={center} rotation={[0, -Math.atan2(dz, dx), 0]} raycast={() => null}>
+      <boxGeometry args={[length, 0.035, 0.025]} /><meshBasicMaterial color={palette.green} transparent opacity={0.52} />
+    </mesh>
+    {length > 0 && <SceneLabel kind="dimension" text={`${length.toFixed(2)} m`} position={[center[0], center[1] + BELT_LABEL_LIFT_METERS, center[2]]} />}
+  </group>;
 }
 
 function PlacementPreview({ preview, scene }: { preview: NonNullable<SceneViewerProps['placementPreview']>; scene: ProjectScene }) {
@@ -492,11 +499,14 @@ function BeltObject({ belt, from, to }: { belt: Belt; from: Stanchion; to: Stanc
   const length = Math.hypot(dx, dz);
   const position: [number, number, number] = [(from.position.x + to.position.x) / 2, belt.heightMeters, (from.position.z + to.position.z) / 2];
   const rotation: [number, number, number] = [0, -Math.atan2(dz, dx), 0];
-  return <mesh {...handlers} position={position} rotation={rotation}>
-    <boxGeometry args={[length, 0.035, 0.018]} /><meshStandardMaterial color={palette.green} />
-    <mesh scale={[1, 4, 10]}><boxGeometry args={[length, 0.035, 0.018]} /><meshBasicMaterial transparent opacity={0} depthWrite={false} /></mesh>
-    {selected && <mesh scale={[1.08, 1.8, 3]} raycast={() => null}><boxGeometry args={[length, 0.035, 0.018]} /><meshBasicMaterial color={palette.dark} wireframe depthTest={false} /></mesh>}
-  </mesh>;
+  return <group>
+    <mesh {...handlers} position={position} rotation={rotation}>
+      <boxGeometry args={[length, 0.035, 0.018]} /><meshStandardMaterial color={palette.green} />
+      <mesh scale={[1, 4, 10]}><boxGeometry args={[length, 0.035, 0.018]} /><meshBasicMaterial transparent opacity={0} depthWrite={false} /></mesh>
+      {selected && <mesh scale={[1.08, 1.8, 3]} raycast={() => null}><boxGeometry args={[length, 0.035, 0.018]} /><meshBasicMaterial color={palette.dark} wireframe depthTest={false} /></mesh>}
+    </mesh>
+    {length > 0 && <SceneLabel kind="dimension" selected={selected} text={`${length.toFixed(2)} m`} position={[position[0], belt.heightMeters + BELT_LABEL_LIFT_METERS, position[2]]} />}
+  </group>;
 }
 
 function RouteObject({ route }: { route: ProjectScene['routes'][number] }) {
