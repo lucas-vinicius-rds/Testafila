@@ -92,19 +92,21 @@ export function PersonInspector({ person, scene, moveActive, onToggleMove, onRot
   onRotate: (radians: number) => void;
   onAppend: () => void;
 }) {
-  const index = scene.queue.personIds.indexOf(person.id);
+  const queue = scene.queues.find((candidate) => candidate.personIds.includes(person.id));
+  const index = queue ? queue.personIds.indexOf(person.id) : -1;
   const inChain = index >= 0;
-  const spacing = formatMeters(scene.simulation.spacingMeters);
+  const spacing = formatMeters(queue?.spacingMeters ?? scene.simulation.spacingMeters);
+  const queueName = queue && scene.queues.length > 1 ? queue.name : "fila";
   const note = !inChain
     ? "Pessoa solta de um projeto antigo. Use Ligar fila para deixar todas interligadas."
     : index === 0
-      ? "Mover leva a fila inteira. Girar vira a fila em torno desta pessoa."
+      ? `Mover leva a ${queueName} inteira. Girar vira a ${queueName} em torno desta pessoa.`
       : `Fica sempre a ${spacing} m da pessoa da frente: ao mover, ela anda em volta dessa pessoa, e quem vem atrás acompanha.`;
   return (
     <Panel
       label="Pessoa selecionada"
       kind="person"
-      title={inChain ? `${index + 1}ª pessoa da fila` : "Pessoa"}
+      title={inChain ? `${index + 1}ª pessoa da ${queueName}` : "Pessoa"}
       subtitle={`Virada para ${Math.round((person.yawRadians * 180) / Math.PI)}°`}
       onClose={onClose}
     >
@@ -115,7 +117,7 @@ export function PersonInspector({ person, scene, moveActive, onToggleMove, onRot
         {inChain && (
           <button className="button-primary add-person-chain-btn" type="button" onClick={onAppend} aria-label="Acrescentar uma pessoa no fim da fila">
             <Plus size={18} weight="bold" aria-hidden="true" />
-            <span>+1 no fim da fila</span>
+            <span>+1 no fim da {queueName}</span>
           </button>
         )}
         <DeleteAction label="Apagar" question={inChain ? "Remover? Quem vem atrás avança." : "Remover esta pessoa?"} onConfirm={onDelete} />

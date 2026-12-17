@@ -61,25 +61,25 @@ test('Nest scene versions: connected chain, legacy reads and atomic revisions', 
       chainScene = command(chainScene, { type: 'person:add', person: { id: 'p1', routeId: null, distanceAlongRouteMeters: null, position: { x: 6, z: 7 }, yawRadians: 0 } });
       chainScene = command(chainScene, { type: 'person:append', id: 'p2' });
       chainScene = command(chainScene, { type: 'person:append', id: 'p3' });
-      assert.deepEqual(chainScene.queue.personIds, ['p1', 'p2', 'p3']);
+      assert.deepEqual(chainScene.queues[0].personIds, ['p1', 'p2', 'p3']);
       const created = await write('POST', '', { name: 'Connected queue', scene: chainScene, expectedRevision: null });
       assert.equal(created.status, 201, await created.clone().text());
       chainProject = await created.json();
       assert.deepEqual(chainProject.scene, chainScene);
-      assert.equal(row(chainProject.id).schema_version, 2);
-      assert.equal(JSON.parse(row(chainProject.id).scene).schemaVersion, 2);
+      assert.equal(row(chainProject.id).schema_version, 3);
+      assert.equal(JSON.parse(row(chainProject.id).scene).schemaVersion, 3);
 
       chainScene = command(chainScene, { type: 'simulation:spacing', spacingMeters: 1 });
       chainScene = command(chainScene, { type: 'person:rotate', id: 'p2', yawRadians: Math.PI / 2 });
-      for (let index = 1; index < chainScene.queue.personIds.length; index++) {
-        const before = chainScene.people.find((person) => person.id === chainScene.queue.personIds[index - 1]);
-        const after = chainScene.people.find((person) => person.id === chainScene.queue.personIds[index]);
+      for (let index = 1; index < chainScene.queues[0].personIds.length; index++) {
+        const before = chainScene.people.find((person) => person.id === chainScene.queues[0].personIds[index - 1]);
+        const after = chainScene.people.find((person) => person.id === chainScene.queues[0].personIds[index]);
         assert.ok(Math.abs(Math.hypot(before.position.x - after.position.x, before.position.z - after.position.z) - 1) < 1e-7);
       }
       const updated = await write('PATCH', '/' + chainProject.id, { name: 'Connected queue updated', scene: chainScene, expectedRevision: 1 });
       assert.equal(updated.status, 200, await updated.clone().text());
       assert.equal((await updated.json()).revision, 2);
-      assert.equal(row(chainProject.id).schema_version, 2);
+      assert.equal(row(chainProject.id).schema_version, 3);
       await app.close();
       await start();
       const reopened = await fetch(base + '/api/projects/' + chainProject.id);
@@ -91,9 +91,9 @@ test('Nest scene versions: connected chain, legacy reads and atomic revisions', 
 
     await t.test('rejects inconsistent membership, wrong spacing and stale revisions without writes', async () => {
       const before = row(chainProject.id);
-      const missingMember = structuredClone(chainScene); missingMember.queue.personIds.pop();
-      const duplicatedMember = structuredClone(chainScene); duplicatedMember.queue.personIds[1] = 'p1';
-      const unknownMember = structuredClone(chainScene); unknownMember.queue.personIds[1] = 'missing-person';
+      const missingMember = structuredClone(chainScene); missingMember.queues[0].personIds.pop();
+      const duplicatedMember = structuredClone(chainScene); duplicatedMember.queues[0].personIds[1] = 'p1';
+      const unknownMember = structuredClone(chainScene); unknownMember.queues[0].personIds[1] = 'missing-person';
       const wrongSpacing = structuredClone(chainScene); wrongSpacing.people[2].position.x -= 0.3;
       const outsideChain = structuredClone(chainScene); outsideChain.people.push({ id: 'orphan', routeId: null, distanceAlongRouteMeters: null, position: { x: 2, z: 2 }, yawRadians: 0 });
       for (const scene of [missingMember, duplicatedMember, unknownMember, wrongSpacing, outsideChain]) {
@@ -106,7 +106,7 @@ test('Nest scene versions: connected chain, legacy reads and atomic revisions', 
       assert.deepEqual(row(chainProject.id), before);
     });
 
-    await t.test('reads v1 repeatedly as v2 without converting people or rewriting the stored row', async () => {
+    await t.test('reads v1 repeatedly as v3 without converting people or rewriting the stored row', async () => {
       const legacy = legacyScene();
       legacy.people = [
         { id: 'old-a', routeId: null, distanceAlongRouteMeters: null, position: { x: 2, z: 4 }, yawRadians: 0 },
@@ -119,8 +119,8 @@ test('Nest scene versions: connected chain, legacy reads and atomic revisions', 
         const response = await fetch(base + '/api/projects/legacy-record');
         assert.equal(response.status, 200);
         const opened = await response.json();
-        assert.equal(opened.scene.schemaVersion, 2);
-        assert.deepEqual(opened.scene.queue, { personIds: [] });
+        assert.equal(opened.scene.schemaVersion, 3);
+        assert.deepEqual(opened.scene.queues, []);
         assert.deepEqual(opened.scene.people, legacy.people, 'reading never converts or moves legacy people');
         assert.deepEqual(opened.scene.environment, legacy.environment);
         assert.equal(opened.revision, 7);
@@ -134,8 +134,8 @@ test('Nest scene versions: connected chain, legacy reads and atomic revisions', 
       assert.equal(update.status, 200, await update.clone().text());
       const saved = await update.json();
       assert.equal(saved.revision, 8);
-      assert.deepEqual(saved.scene.queue.personIds, ['old-a', 'old-b']);
-      assert.equal(row('legacy-record').schema_version, 2, 'only explicit save upgrades the schema column');
+      assert.deepEqual(saved.scene.queues[0].personIds, ['old-a', 'old-b']);
+      assert.equal(row('legacy-record').schema_version, 3, 'only explicit save upgrades the schema column');
       assert.deepEqual(JSON.parse(row('legacy-record').scene), saved.scene);
     });
 

@@ -59,7 +59,7 @@ test('medidas: fila ligada, fita, área, cancelamento e salvar/reabrir sem login
   // The editor intentionally debounces duplicate touch/click events for 350 ms.
   await page.waitForTimeout(400);
   await append.click(); await expect(page.locator('.queue-canvas-foot')).toContainText('3 pessoas');
-  await page.getByRole('combobox', { name: /Espaçamento da fila/ }).selectOption('1');
+  await page.getByRole('combobox', { name: /Espaçamento da Fila 1/ }).selectOption('1');
   await page.getByRole('button', { name: 'Girar +15°', exact: true }).click();
   const post = page.getByRole('button', { name: 'Selecionar ou arrastar poste para a planta' });
   await post.click(); await touchFloor(page, 2, 2);
@@ -83,11 +83,11 @@ test('medidas: fila ligada, fita, área, cancelamento e salvar/reabrir sem login
   await page.getByRole('button', { name: 'Salvar projeto', exact: true }).click();
   const savedResponse = await response; expect(savedResponse.status(), await savedResponse.text()).toBe(201);
   const saved = await savedResponse.json();
-  expect(saved.scene.schemaVersion).toBe(2); expect(saved.scene.queue.personIds).toHaveLength(3);
+  expect(saved.scene.schemaVersion).toBe(3); expect(saved.scene.queues[0].personIds).toHaveLength(3);
   expect(saved.scene.people).toHaveLength(3); expect(saved.scene.posts).toHaveLength(2);
   expect(saved.scene.belts).toHaveLength(1); expect(saved.scene.restrictedAreas).toHaveLength(1);
   expect(saved.scene.environment.measurement.source).toBe('manual');
-  const ordered = saved.scene.queue.personIds.map((id: string) => saved.scene.people.find((person: { id: string }) => person.id === id));
+  const ordered = saved.scene.queues[0].personIds.map((id: string) => saved.scene.people.find((person: { id: string }) => person.id === id));
   for (let i = 1; i < ordered.length; i++) expect(Math.hypot(ordered[i].position.x - ordered[i - 1].position.x, ordered[i].position.z - ordered[i - 1].position.z)).toBeCloseTo(1, 6);
   await expect(page).toHaveURL(new RegExp(`/projects/${saved.id}$`));
   await expect(page.getByRole('link', { name: 'Ver em AR', exact: true })).toHaveCount(0);
@@ -103,15 +103,15 @@ test('medidas: fila ligada, fita, área, cancelamento e salvar/reabrir sem login
 test('legado abre sem perda e só passa a fila ligada após conversão explícita', async ({ page, api }) => {
   await noAr(page);
   const before = await (await api.get(`/api/projects/${legacyId}`)).json();
-  expect(before.scene.queue.personIds).toHaveLength(0); expect(before.scene.people).toHaveLength(2);
+  expect(before.scene.queues).toHaveLength(0); expect(before.scene.people).toHaveLength(2);
   await page.goto(`/projects/${legacyId}/edit`);
   await page.getByRole('button', { name: 'Ligar as pessoas soltas em uma fila', exact: true }).click();
   const response = page.waitForResponse((r) => r.url().endsWith(`/api/projects/${legacyId}`) && r.request().method() === 'PATCH');
   await page.getByRole('button', { name: 'Salvar alterações', exact: true }).click();
   expect((await response).status()).toBe(200);
   const after = await (await api.get(`/api/projects/${legacyId}`)).json();
-  expect(after.revision).toBe(before.revision + 1); expect(after.scene.schemaVersion).toBe(2);
-  expect(after.scene.queue.personIds).toEqual(['legacy-a', 'legacy-b']);
+  expect(after.revision).toBe(before.revision + 1); expect(after.scene.schemaVersion).toBe(3);
+  expect(after.scene.queues[0].personIds).toEqual(['legacy-a', 'legacy-b']);
   expect(after.scene.people[0]).toEqual(before.scene.people[0]);
 });
 
@@ -144,7 +144,7 @@ test('montagem AR real com sessão simulada entrega planta ao editor e salva web
   await page.getByRole('button', { name: 'Salvar projeto', exact: true }).click();
   const saved = await response; expect(saved.status()).toBe(201);
   const project = await saved.json(); expect(project.scene.environment.measurement.source).toBe('webxr');
-  expect(project.scene.queue.personIds).toHaveLength(2); expect(project.scene.posts).toHaveLength(1);
+  expect(project.scene.queues[0].personIds).toHaveLength(2); expect(project.scene.posts).toHaveLength(1);
   expect(project.scene).not.toHaveProperty('sessionToProject');
   expect(errors).toEqual([]);
 });

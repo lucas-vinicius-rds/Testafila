@@ -2,6 +2,7 @@ import type {
   Belt,
   PointXZ,
   ProjectScene,
+  QueueChain,
   QueueRoute,
   PersonPlacement,
   RestrictedArea,
@@ -20,8 +21,11 @@ import { distancePointToSegment, classifySegmentIntersection } from '../intersec
 import { EPSILON, distance } from '../math2d.ts';
 import { isValidIsoDateString } from '../measurement.ts';
 import { isPointInPolygon, polygonCentroid, validateSimplePolygon } from '../polygon.ts';
+import { FIRST_QUEUE_ID, FIRST_QUEUE_NAME } from './migration.ts';
 
 const MAX_PEOPLE = 10_000;
+const VALID_SPACINGS = [0.5, 0.8, 1];
+const MAX_QUEUE_NAME_LENGTH = 40;
 const CHAIN_TOLERANCE_METERS = 1e-6;
 const validResult = (): QueueValidation => ({ valid: true, errors: [] });
 const invalidResult = (...errors: string[]): QueueValidation => ({ valid: false, errors });
@@ -261,14 +265,14 @@ function addUniqueId(ids: Set<string>, id: string, errors: string[]): void {
 }
 
 function validate(scene: ProjectScene): QueueValidation {
-  if (!scene || scene.schemaVersion !== 2 || scene.units !== 'meters' || scene.coordinateSystem !== 'right-handed-y-up-xz-floor') {
+  if (!scene || scene.schemaVersion !== 3 || scene.units !== 'meters' || scene.coordinateSystem !== 'right-handed-y-up-xz-floor') {
     return invalidResult('Documento de cena incompatível');
   }
   const errors: string[] = [];
   const environmentValidation = validateEnvironment(scene.environment);
   if (!environmentValidation.valid) errors.push(...environmentValidation.errors);
   const simulation = scene.simulation;
-  if (![0.5, 0.8, 1].includes(simulation?.spacingMeters)) errors.push('Espaçamento deve ser 0.5, 0.8 ou 1.0 m');
+  if (!VALID_SPACINGS.includes(simulation?.spacingMeters)) errors.push('Espaçamento deve ser 0.5, 0.8 ou 1.0 m');
   if (!Number.isFinite(simulation?.personHeightMeters) || simulation.personHeightMeters <= 0) errors.push('Altura das pessoas deve ser positiva e finita');
   if (!Number.isFinite(simulation?.personRadiusMeters) || simulation.personRadiusMeters <= 0) errors.push('Raio das pessoas deve ser positivo e finito');
   if (!Number.isFinite(simulation?.clearanceMeters) || simulation.clearanceMeters < 0) errors.push('Folga deve ser não negativa e finita');
@@ -372,49 +376,107 @@ function validate(scene: ProjectScene): QueueValidation {
       peopleCollisionIndex.insert(person.position);
     }
   }
-  errors.push(...validateChain(scene));
+  errors.push(...validateQueues(scene));
   return errors.length ? { valid: false, errors } : validResult();
 }
 
-function validateChain(scene: ProjectScene): string[] {
-  const personIds = scene.queue?.personIds;
-  if (!Array.isArray(personIds)) return ['Cena sem fila definida'];
-  if (!personIds.length) return [];
+function validateQueues(scene: ProjectScene): string[] {
+  if (!Array.isArray(scene.queues)) return ['Cena sem lista de filas'];
+  if (!scene.queues.length) return [];
   const errors: string[] = [];
   const peopleById = new Map(scene.people.map((person) => [person.id, person]));
-  if (new Set(personIds).size !== personIds.length) errors.push('Fila repete uma pessoa');
-  if (scene.people.length !== personIds.length) errors.push('Há pessoas fora da fila');
-  const chain = personIds.map((id) => peopleById.get(id));
-  personIds.forEach((id, index) => {
-    const person = chain[index];
-    if (!person) errors.push(`Fila referencia pessoa inexistente: ${id}`);
-    else if (person.routeId !== null || person.distanceAlongRouteMeters !== null) errors.push(`Pessoa ${id} da fila não pode estar em percurso`);
-  });
+  const queueIds = new Set<string>();
+  const queued = new Set<string>();
+  for (const queue of scene.queues) {
+    if (!queue?.id || queueIds.has(queue.id)) errors.push(`Fila com identificação inválida ou repetida: ${queue?.id ?? ''}`);
+    queueIds.add(queue?.id);
+    if (typeof queue?.name !== 'string' || !queue.name.trim() || queue.name.length > MAX_QUEUE_NAME_LENGTH) errors.push(`Fila ${queue?.id} precisa de um nome de até ${MAX_QUEUE_NAME_LENGTH} letras`);
+    if (!VALID_SPACINGS.includes(queue?.spacingMeters)) errors.push(`Fila ${queue?.id}: espaçamento deve ser 0.5, 0.8 ou 1.0 m`);
+    if (!Array.isArray(queue?.personIds) || !queue.personIds.length) {
+      errors.push(`Fila ${queue?.id} está vazia`);
+      continue;
+    }
+    for (const id of queue.personIds) {
+      if (queued.has(id)) errors.push(`Fila repete a pessoa ${id}`);
+      queued.add(id);
+      const person = peopleById.get(id);
+      if (!person) errors.push(`Fila referencia pessoa inexistente: ${id}`);
+      else if (person.routeId !== null || person.distanceAlongRouteMeters !== null) errors.push(`Pessoa ${id} da fila não pode estar em percurso`);
+    }
+  }
+  if (scene.people.some((person) => !queued.has(person.id))) errors.push('Há pessoas fora da fila');
   if (errors.length) return errors;
-  for (let index = 0; index < chain.length - 1; index++) {
-    const current = chain[index]!;
-    const next = chain[index + 1]!;
-    if (!isFinitePoint(current.position) || !isFinitePoint(next.position)) continue;
-    if (Math.abs(distance(current.position, next.position) - scene.simulation.spacingMeters) > CHAIN_TOLERANCE_METERS) {
-      errors.push(`Pessoas ${current.id} e ${next.id} estão fora do espaçamento da fila`);
-    } else if (!segmentClear(current.position, next.position, scene.simulation.personRadiusMeters, scene)) {
-      errors.push(`Vínculo entre ${current.id} e ${next.id} cruza um obstáculo`);
+  for (const queue of scene.queues) {
+    const chain = queue.personIds.map((id) => peopleById.get(id)!);
+    for (let index = 0; index < chain.length - 1; index++) {
+      const current = chain[index]!;
+      const next = chain[index + 1]!;
+      if (!isFinitePoint(current.position) || !isFinitePoint(next.position)) continue;
+      if (Math.abs(distance(current.position, next.position) - queue.spacingMeters) > CHAIN_TOLERANCE_METERS) {
+        errors.push(`Pessoas ${current.id} e ${next.id} estão fora do espaçamento da fila`);
+      } else if (!segmentClear(current.position, next.position, scene.simulation.personRadiusMeters, scene)) {
+        errors.push(`Vínculo entre ${current.id} e ${next.id} cruza um obstáculo`);
+      }
     }
   }
   return errors;
 }
 
 export function getQueueMode(scene: ProjectScene): QueueMode {
-  if (scene.queue.personIds.length) return 'chain';
+  if (scene.queues.length) return 'chain';
   return scene.people.length ? 'legacy' : 'empty';
 }
 
-export function getChainPeople(scene: ProjectScene): PersonPlacement[] {
+/** Fila que contém a pessoa, se houver. */
+export function findQueueOf(scene: ProjectScene, personId: string): QueueChain | undefined {
+  return scene.queues.find((queue) => queue.personIds.includes(personId));
+}
+
+function chainOf(scene: ProjectScene, queue: QueueChain | undefined): PersonPlacement[] {
+  if (!queue) return [];
   const peopleById = new Map(scene.people.map((person) => [person.id, person]));
-  return scene.queue.personIds.flatMap((id) => {
+  return queue.personIds.flatMap((id) => {
     const person = peopleById.get(id);
     return person ? [person] : [];
   });
+}
+
+/** Pessoas de uma fila, em ordem. Sem queueId, a primeira fila do projeto. */
+export function getChainPeople(scene: ProjectScene, queueId?: string): PersonPlacement[] {
+  return chainOf(scene, queueId === undefined ? scene.queues[0] : scene.queues.find((queue) => queue.id === queueId));
+}
+
+/** Todas as filas, cada uma com as suas pessoas em ordem. */
+export function getQueueChains(scene: ProjectScene): { queue: QueueChain; people: PersonPlacement[] }[] {
+  return scene.queues.map((queue) => ({ queue, people: chainOf(scene, queue) }));
+}
+
+function requireQueue(scene: ProjectScene, id: string): QueueChain {
+  const queue = scene.queues.find((candidate) => candidate.id === id);
+  if (!queue) throw new Error('Fila não encontrada');
+  return queue;
+}
+
+/** Fila pedida, senão a da pessoa de referência, senão a última criada. */
+function targetQueue(scene: ProjectScene, queueId?: string, sourceId?: string): QueueChain {
+  if (queueId !== undefined) return requireQueue(scene, queueId);
+  const fromSource = sourceId === undefined ? undefined : findQueueOf(scene, sourceId);
+  const queue = fromSource ?? scene.queues.at(-1);
+  if (!queue) throw new Error('Defina a primeira pessoa da fila');
+  return queue;
+}
+
+function replaceQueue(scene: ProjectScene, queue: QueueChain): QueueChain[] {
+  return scene.queues.map((candidate) => candidate.id === queue.id ? queue : candidate);
+}
+
+function nextQueueIdentity(scene: ProjectScene): { id: string; name: string } {
+  if (!scene.queues.length) return { id: FIRST_QUEUE_ID, name: FIRST_QUEUE_NAME };
+  const ids = new Set(scene.queues.map((queue) => queue.id));
+  const names = new Set(scene.queues.map((queue) => queue.name));
+  let index = scene.queues.length + 1;
+  while (ids.has(`fila-${index}`) || names.has(`Fila ${index}`)) index++;
+  return { id: `fila-${index}`, name: `Fila ${index}` };
 }
 
 const normalizeYaw = (yaw: number): number => Math.atan2(Math.sin(yaw), Math.cos(yaw));
@@ -473,7 +535,7 @@ function recomposeChain(chain: readonly PersonPlacement[], spacing: number): Per
 }
 
 function moveChainPerson(scene: ProjectScene, id: string, target: PointXZ): PersonPlacement[] {
-  const chain = getChainPeople(scene);
+  const chain = chainOf(scene, findQueueOf(scene, id));
   const index = chain.findIndex((person) => person.id === id);
   if (index === 0) return translatePeople(chain, vector(chain[0]!.position, target));
   const previous = chain[index - 1]!;
@@ -483,7 +545,7 @@ function moveChainPerson(scene: ProjectScene, id: string, target: PointXZ): Pers
 }
 
 function rotateChainPerson(scene: ProjectScene, id: string, yawRadians: number): PersonPlacement[] {
-  const chain = getChainPeople(scene);
+  const chain = chainOf(scene, findQueueOf(scene, id));
   const index = chain.findIndex((person) => person.id === id);
   const person = chain[index]!;
   return [
@@ -493,7 +555,8 @@ function rotateChainPerson(scene: ProjectScene, id: string, yawRadians: number):
 }
 
 function removeChainPerson(scene: ProjectScene, id: string): ProjectScene {
-  const chain = getChainPeople(scene);
+  const queue = findQueueOf(scene, id)!;
+  const chain = chainOf(scene, queue);
   const index = chain.findIndex((person) => person.id === id);
   const removed = chain[index]!;
   const following = chain.slice(index + 1);
@@ -501,7 +564,12 @@ function removeChainPerson(scene: ProjectScene, id: string): ProjectScene {
   return {
     ...scene,
     people: replacePeople(scene, moved).filter((person) => person.id !== id),
-    queue: { personIds: scene.queue.personIds.filter((personId) => personId !== id) },
+    // A fila que perde a última pessoa deixa de existir.
+    queues: scene.queues.flatMap((candidate) => {
+      if (candidate.id !== queue.id) return [candidate];
+      const personIds = candidate.personIds.filter((personId) => personId !== id);
+      return personIds.length ? [{ ...candidate, personIds }] : [];
+    }),
   };
 }
 
@@ -577,11 +645,12 @@ function boundedOnBothSides(point: PointXZ, heading: number, scene: ProjectScene
  * obstáculos. Assim a fila segue pelo meio de corredores de fitas (reta, L, U,
  * zigue-zague), faz as curvas e contorna obstáculos sem sair do espaçamento.
  */
-function fillChain(scene: ProjectScene, idPrefix: string, requested: number | undefined): PersonPlacement[] {
-  const { spacingMeters: spacing, personRadiusMeters: radius, clearanceMeters: clearance } = scene.simulation;
+function fillChain(scene: ProjectScene, queue: QueueChain, idPrefix: string, requested: number | undefined): PersonPlacement[] {
+  const { personRadiusMeters: radius, clearanceMeters: clearance } = scene.simulation;
+  const spacing = queue.spacingMeters;
   const occupied = createCollisionIndex(2 * radius + clearance, scene.people.map((person) => person.position));
   const added: PersonPlacement[] = [];
-  let last = getChainPeople(scene).at(-1)!;
+  let last = chainOf(scene, queue).at(-1)!;
   // Direção de caminhada = costas da última pessoa.
   let heading = Math.atan2(-Math.sin(last.yawRadians), -Math.cos(last.yawRadians));
   let lastTurn = 0;
@@ -781,13 +850,18 @@ function applyCommand(scene: ProjectScene, command: QueueCommand): ProjectScene 
         throw new Error('Nova pessoa não pode ter percurso ou distância acumulada');
       }
       if (getQueueMode(scene) === 'legacy') throw new Error('Converta as pessoas antigas em fila antes de continuar');
-      if (getQueueMode(scene) === 'chain') throw new Error('A fila já tem início: use +1 atrás da última pessoa');
-      updated = { ...scene, people: [command.person], queue: { personIds: [command.person.id] } };
+      {
+        const identity = nextQueueIdentity(scene);
+        const id = command.queueId ?? identity.id;
+        if (scene.queues.some((queue) => queue.id === id)) throw new Error('Já existe uma fila com esta identificação');
+        const queue: QueueChain = { id, name: command.name?.trim() || identity.name, spacingMeters: scene.simulation.spacingMeters, personIds: [command.person.id] };
+        updated = { ...scene, people: [...scene.people, command.person], queues: [...scene.queues, queue] };
+      }
       break;
     case 'person:move':
       if (!scene.people.some((person) => person.id === command.id)) throw new Error('Pessoa não encontrada');
       if (!isFinitePoint(command.position)) throw new Error('Posição da pessoa inválida');
-      if (scene.queue.personIds.includes(command.id)) {
+      if (findQueueOf(scene, command.id)) {
         updated = { ...scene, people: replacePeople(scene, moveChainPerson(scene, command.id, command.position)) };
         break;
       }
@@ -801,7 +875,7 @@ function applyCommand(scene: ProjectScene, command: QueueCommand): ProjectScene 
     case 'person:rotate':
       if (!scene.people.some((person) => person.id === command.id)) throw new Error('Pessoa não encontrada');
       if (!Number.isFinite(command.yawRadians)) throw new Error('Orientação da pessoa inválida');
-      if (scene.queue.personIds.includes(command.id)) {
+      if (findQueueOf(scene, command.id)) {
         updated = { ...scene, people: replacePeople(scene, rotateChainPerson(scene, command.id, command.yawRadians)) };
         break;
       }
@@ -816,17 +890,18 @@ function applyCommand(scene: ProjectScene, command: QueueCommand): ProjectScene 
       const mode = getQueueMode(scene);
       if (mode === 'legacy') throw new Error('Converta as pessoas antigas em fila antes de continuar');
       if (mode === 'empty') throw new Error('Defina a primeira pessoa da fila');
-      const last = getChainPeople(scene).at(-1)!;
+      const queue = targetQueue(scene, command.queueId, command.sourceId);
+      const last = chainOf(scene, queue).at(-1)!;
       updated = {
         ...scene,
         people: [...scene.people, {
           id: command.id,
           routeId: null,
           distanceAlongRouteMeters: null,
-          position: behind(last, scene.simulation.spacingMeters),
+          position: behind(last, queue.spacingMeters),
           yawRadians: last.yawRadians,
         }],
-        queue: { personIds: [...scene.queue.personIds, command.id] },
+        queues: replaceQueue(scene, { ...queue, personIds: [...queue.personIds, command.id] }),
       };
       break;
     }
@@ -836,13 +911,31 @@ function applyCommand(scene: ProjectScene, command: QueueCommand): ProjectScene 
       if (mode === 'empty') throw new Error('Defina a primeira pessoa da fila');
       if (!command.idPrefix) throw new Error('Prefixo de identificação inválido');
       if (command.maxPeople !== undefined && (!Number.isInteger(command.maxPeople) || command.maxPeople < 1)) throw new Error('Quantidade de pessoas inválida');
-      const added = fillChain(scene, command.idPrefix, command.maxPeople);
+      const queue = targetQueue(scene, command.queueId);
+      const added = fillChain(scene, queue, command.idPrefix, command.maxPeople);
       if (!added.length) throw new Error('Não há espaço livre atrás da última pessoa da fila');
       updated = {
         ...scene,
         people: [...scene.people, ...added],
-        queue: { personIds: [...scene.queue.personIds, ...added.map((person) => person.id)] },
+        queues: replaceQueue(scene, { ...queue, personIds: [...queue.personIds, ...added.map((person) => person.id)] }),
       };
+      break;
+    }
+    case 'queue:remove': {
+      const queue = requireQueue(scene, command.id);
+      const removing = new Set(queue.personIds);
+      updated = {
+        ...scene,
+        people: scene.people.filter((person) => !removing.has(person.id)),
+        queues: scene.queues.filter((candidate) => candidate.id !== queue.id),
+      };
+      break;
+    }
+    case 'queue:rename': {
+      const queue = requireQueue(scene, command.id);
+      const name = typeof command.name === 'string' ? command.name.trim() : '';
+      if (!name || name.length > MAX_QUEUE_NAME_LENGTH) throw new Error(`O nome da fila precisa ter de 1 a ${MAX_QUEUE_NAME_LENGTH} letras`);
+      updated = { ...scene, queues: replaceQueue(scene, { ...queue, name }) };
       break;
     }
     case 'layout:add': {
@@ -861,12 +954,12 @@ function applyCommand(scene: ProjectScene, command: QueueCommand): ProjectScene 
         belts: scene.belts.filter((belt) => !beltIds.has(belt.id) && !postIds.has(belt.fromPostId) && !postIds.has(belt.toPostId)),
         restrictedAreas: scene.restrictedAreas.filter((area) => !areaIds.has(area.id)),
       };
-      // De trás para a frente: cada remoção puxa só quem vem depois.
-      const chainOrder = new Map(scene.queue.personIds.map((id, index) => [id, index]));
+      // De trás para a frente: cada remoção puxa só quem vem depois na mesma fila.
+      const chainOrder = new Map(scene.queues.flatMap((queue) => queue.personIds.map((id, index) => [id, index] as const)));
       const removing = [...new Set(people)].sort((a, b) => (chainOrder.get(b) ?? -1) - (chainOrder.get(a) ?? -1));
       for (const id of removing) {
         if (!next.people.some((person) => person.id === id)) continue;
-        next = next.queue.personIds.includes(id) ? removeChainPerson(next, id) : { ...next, people: next.people.filter((person) => person.id !== id) };
+        next = findQueueOf(next, id) ? removeChainPerson(next, id) : { ...next, people: next.people.filter((person) => person.id !== id) };
       }
       updated = next;
       break;
@@ -875,7 +968,7 @@ function applyCommand(scene: ProjectScene, command: QueueCommand): ProjectScene 
       const { posts, areas, people } = command.ids;
       if (![command.pivot.x, command.pivot.z, command.delta.x, command.delta.z, command.rotationRadians].every(Number.isFinite)) throw new Error('Movimento inválido');
       const personIds = new Set(people);
-      if (personIds.size && getQueueMode(scene) === 'chain' && !scene.queue.personIds.every((id) => personIds.has(id))) {
+      if (scene.queues.some((queue) => queue.personIds.some((id) => personIds.has(id)) && !queue.personIds.every((id) => personIds.has(id)))) {
         throw new Error('Para mover pessoas, selecione a fila inteira');
       }
       if (scene.people.some((person) => personIds.has(person.id) && person.routeId !== null)) {
@@ -905,7 +998,7 @@ function applyCommand(scene: ProjectScene, command: QueueCommand): ProjectScene 
       updated = {
         ...scene,
         people: recomposeChain(unlinked, scene.simulation.spacingMeters),
-        queue: { personIds: scene.people.map((person) => person.id) },
+        queues: [{ id: FIRST_QUEUE_ID, name: FIRST_QUEUE_NAME, spacingMeters: scene.simulation.spacingMeters, personIds: scene.people.map((person) => person.id) }],
       };
       break;
     }
@@ -922,20 +1015,34 @@ function applyCommand(scene: ProjectScene, command: QueueCommand): ProjectScene 
       break;
     }
     case 'person:remove':
-      updated = scene.queue.personIds.includes(command.id)
+      updated = findQueueOf(scene, command.id)
         ? removeChainPerson(scene, command.id)
         : { ...scene, people: scene.people.filter((person) => person.id !== command.id) };
       break;
     case 'people:clear':
       updated = command.routeId
         ? { ...scene, people: scene.people.filter((person) => person.routeId !== command.routeId) }
-        : { ...scene, people: [], queue: { personIds: [] } };
+        : { ...scene, people: [], queues: [] };
       break;
     case 'simulation:spacing': {
-      if (![0.5, 0.8, 1].includes(command.spacingMeters)) throw new Error('Espaçamento deve ser 0.5, 0.8 ou 1.0 m');
+      if (!VALID_SPACINGS.includes(command.spacingMeters)) throw new Error('Espaçamento deve ser 0.5, 0.8 ou 1.0 m');
+      if (command.queueId !== undefined) {
+        const queue = requireQueue(scene, command.queueId);
+        updated = {
+          ...scene,
+          people: replacePeople(scene, recomposeChain(chainOf(scene, queue), command.spacingMeters)),
+          queues: replaceQueue(scene, { ...queue, spacingMeters: command.spacingMeters }),
+        };
+        break;
+      }
       const spacedScene = { ...scene, simulation: { ...scene.simulation, spacingMeters: command.spacingMeters } };
       if (getQueueMode(scene) === 'chain') {
-        updated = { ...spacedScene, people: replacePeople(scene, recomposeChain(getChainPeople(scene), command.spacingMeters)) };
+        const recomposed = scene.queues.flatMap((queue) => recomposeChain(chainOf(scene, queue), command.spacingMeters));
+        updated = {
+          ...spacedScene,
+          people: replacePeople(scene, recomposed),
+          queues: scene.queues.map((queue) => ({ ...queue, spacingMeters: command.spacingMeters })),
+        };
         break;
       }
       const redistributed: PersonPlacement[] = [];

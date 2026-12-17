@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { Belt, Environment, PersonPlacement, PointXZ, ProjectScene, QueueRoute, RestrictedArea, Stanchion } from '@testafila/core/contracts/project';
 
-export const projectColors = { floor: 0xf8f6ef, line: 0x214b40, wall: 0xd8dcd4, area: 0xb6c8bc, belt: 0x355b48, person: 0x606963 };
+export const projectColors = { floor: 0xf8f6ef, line: 0x214b40, wall: 0xd8dcd4, area: 0x9b3f31, belt: 0x355b48, person: 0x606963 };
 
 export function disposeObject(root: THREE.Object3D) {
   root.traverse((child) => {
@@ -55,7 +55,7 @@ export function createEnvironmentObject(environment: Environment): THREE.Group {
 export function createAreaObject(area: RestrictedArea): THREE.Object3D {
   const geometry = polygonGeometry(area.vertices, 0.008);
   return geometry
-    ? new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: projectColors.area, transparent: true, opacity: 0.48, side: THREE.DoubleSide, depthWrite: false }))
+    ? new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: projectColors.area, transparent: true, opacity: 0.4, side: THREE.DoubleSide, depthWrite: false }))
     : new THREE.Group();
 }
 

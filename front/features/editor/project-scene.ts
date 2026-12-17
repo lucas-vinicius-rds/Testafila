@@ -21,7 +21,7 @@ export function measurementSourceLabel(environment: Environment): string {
 export function createEmptyProjectScene(): ProjectScene {
   const recordedAt = new Date().toISOString();
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     units: "meters",
     coordinateSystem: "right-handed-y-up-xz-floor",
     environment: {
@@ -34,7 +34,7 @@ export function createEmptyProjectScene(): ProjectScene {
     posts: [],
     belts: [],
     routes: [],
-    queue: { personIds: [] },
+    queues: [],
     people: [],
     simulation: {
       spacingMeters: 0.8,

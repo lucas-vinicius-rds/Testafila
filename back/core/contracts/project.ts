@@ -50,10 +50,16 @@ export interface QueueRoute {
   points: Vertex[];
 }
 
-/** Uma fila por projeto. Espaçamento entre vizinhos: simulation.spacingMeters. */
+/**
+ * Uma fila do projeto. Um projeto pode ter várias, cada uma com o seu espaçamento.
+ * Nenhuma fila fica vazia: ao sair a última pessoa, a fila deixa de existir.
+ */
 export interface QueueChain {
+  id: EntityId;
+  name: string;
+  // Distância entre vizinhos desta fila: 0,5, 0,8 ou 1 m.
+  spacingMeters: Meters;
   // Ordem da fila: índice 0 é a primeira pessoa. Vizinhos no array são vinculados.
-  // Vazio com pessoas em people = projeto legado, ainda não convertido.
   personIds: EntityId[];
 }
 
@@ -69,7 +75,7 @@ export interface PersonPlacement {
 }
 
 export interface ProjectScene {
-  schemaVersion: 2;
+  schemaVersion: 3;
   units: 'meters';
   coordinateSystem: 'right-handed-y-up-xz-floor';
   environment: Environment;
@@ -77,9 +83,11 @@ export interface ProjectScene {
   posts: Stanchion[];
   belts: Belt[];
   routes: QueueRoute[];
-  queue: QueueChain;
+  // Sem filas e com pessoas em people = projeto legado, ainda não convertido.
+  queues: QueueChain[];
   people: PersonPlacement[];
   simulation: {
+    // Espaçamento padrão de filas novas e dos percursos legados.
     spacingMeters: Meters;
     personHeightMeters: Meters;
     personRadiusMeters: Meters;

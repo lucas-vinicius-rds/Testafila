@@ -46,9 +46,9 @@ test('Nest accepts the measured-environment contract without persisting session 
       assert.ok(Math.abs(measured.environment.perimeter[2].z - 8) < 1e-7, 'normalization preserves metric lengths without scale correction');
       assert.deepEqual(measured.sessionToProject.origin, points[0]);
       scene = {
-        schemaVersion: 2, units: 'meters', coordinateSystem: 'right-handed-y-up-xz-floor',
+        schemaVersion: 3, units: 'meters', coordinateSystem: 'right-handed-y-up-xz-floor',
         environment: measured.environment, restrictedAreas: [], posts: [], belts: [],
-        routes: [], queue: { personIds: [] }, people: [],
+        routes: [], queues: [], people: [],
         simulation: { spacingMeters: 0.8, personHeightMeters: 1.7, personRadiusMeters: 0.22, clearanceMeters: 0.05 },
       };
       for (const command of [
@@ -74,8 +74,8 @@ test('Nest accepts the measured-environment contract without persisting session 
       assert.deepEqual(created.scene.environment.measurement.checks, []);
       assert.equal(created.scene.environment.measurement.observedErrorPercent, undefined, 'empty checks must not imply zero physical error');
       assert.equal(created.scene.environment.confirmedAt, null, 'capture does not imply user confirmation');
-      assert.deepEqual(created.scene.queue.personIds, ['person-a', 'person-b']);
-      assert.equal(row().schema_version, 2);
+      assert.deepEqual(created.scene.queues[0].personIds, ['person-a', 'person-b']);
+      assert.equal(row().schema_version, 3);
       assert.deepEqual(JSON.parse(row().scene), scene, 'only ProjectScene is persisted, not the session transform');
       assert.equal(Object.hasOwn(JSON.parse(row().scene), 'sessionToProject'), false);
 

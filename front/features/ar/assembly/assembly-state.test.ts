@@ -54,8 +54,27 @@ test('the whole flow builds a valid scene through queue commands', () => {
   assert.equal(getQueueMode(scene), 'chain');
   assert.equal(getChainPeople(scene).length, 3);
   assert.equal(scene.environment.measurement.source, 'webxr');
-  assert.equal(scene.schemaVersion, 2);
+  assert.equal(scene.schemaVersion, 3);
   assert.doesNotMatch(JSON.stringify(scene), /rotationRadians|floorY|session/i);
+});
+
+test('Nova fila starts a second queue; +1, turning and spacing act on it only', () => {
+  let state = assembly.goToStep(withPlan(), 'people');
+  state = place(state, sessionOf(1, 2));
+  state = assembly.appendPerson(state, createId);
+  state = assembly.startQueue(state);
+  assert.equal(assembly.isAppending(state), false);
+  state = place(state, sessionOf(4, 3));
+  assert.equal(state.startingQueue, false);
+  state = assembly.appendPerson(state, createId);
+  state = assembly.setSpacing(state, 1);
+  assert.equal(state.rejection, null);
+  const scene = assembly.currentScene(state)!;
+  assert.deepEqual(validateQueueScene(scene).errors, []);
+  assert.deepEqual(scene.queues.map((queue) => [queue.name, queue.personIds.length, queue.spacingMeters]), [['Fila 1', 2, 0.8], ['Fila 2', 2, 1]]);
+  // Cancelling keeps growing the queue placed last.
+  const cancelled = assembly.cancelNewQueue(assembly.startQueue(state));
+  assert.equal(assembly.isAppending(cancelled), true);
 });
 
 test('points land in the project frame after the plan is squared up', () => {

@@ -16,7 +16,7 @@ import type { QueueCommand } from '../../contracts/queue-editor.ts';
 
 function emptyScene(): ProjectScene {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     units: 'meters',
     coordinateSystem: 'right-handed-y-up-xz-floor',
     environment: createRectangleEnvironment({ widthMeters: 10, depthMeters: 8 }),
@@ -24,7 +24,7 @@ function emptyScene(): ProjectScene {
     posts: [],
     belts: [],
     routes: [],
-    queue: { personIds: [] },
+    queues: [],
     people: [],
     simulation: { spacingMeters: 0.8, personHeightMeters: 1.7, personRadiusMeters: 0.2, clearanceMeters: 0.05 },
   };
@@ -64,20 +64,16 @@ const assertNear = (actual: { x: number; z: number }, x: number, z: number) => {
 const byId = (scene: ProjectScene, id: string) => scene.people.find((item) => item.id === id)!;
 
 describe('fila interligada', () => {
-  it('primeira pessoa define início e orientação; só existe uma fila', () => {
+  it('primeira pessoa define início e orientação da Fila 1', () => {
     const scene = run(emptyScene(), { type: 'person:add', person: person('p0', 5, 6, 0.4) });
     assert.equal(getQueueMode(scene), 'chain');
-    assert.deepEqual(scene.queue.personIds, ['p0']);
+    assert.deepEqual(scene.queues, [{ id: 'fila-1', name: 'Fila 1', spacingMeters: 0.8, personIds: ['p0'] }]);
     assert.equal(byId(scene, 'p0').yawRadians, 0.4);
-    const second = applyQueueCommand(scene, { type: 'person:add', person: person('p1', 2, 2) });
-    assert.equal(second.valid, false);
-    assert.match(second.errors[0]!, /\+1/);
-    assert.equal(second.scene, scene);
   });
 
   it('+1 entra atrás da última pessoa, mesmo com outra origem informada', () => {
     const scene = run(chainScene(3), { type: 'person:append', id: 'novo', sourceId: 'p0' });
-    assert.deepEqual(scene.queue.personIds, ['p0', 'p1', 'p2', 'novo']);
+    assert.deepEqual(scene.queues[0]!.personIds, ['p0', 'p1', 'p2', 'novo']);
     assertNear(byId(scene, 'novo').position, 5, 3.6);
     assert.equal(byId(scene, 'novo').routeId, null);
   });
@@ -165,28 +161,86 @@ describe('fila interligada', () => {
 
   it('remover fecha a cadeia sem órfãos, no meio, no início e no fim', () => {
     const middle = run(chainScene(), { type: 'person:remove', id: 'p1' });
-    assert.deepEqual(middle.queue.personIds, ['p0', 'p2', 'p3']);
+    assert.deepEqual(middle.queues[0]!.personIds, ['p0', 'p2', 'p3']);
     assert.equal(middle.people.length, 3);
     assertNear(byId(middle, 'p2').position, 5, 5.2);
     assertGaps(middle, 0.8);
 
     const head = run(chainScene(), { type: 'person:remove', id: 'p0' });
-    assert.deepEqual(head.queue.personIds, ['p1', 'p2', 'p3']);
+    assert.deepEqual(head.queues[0]!.personIds, ['p1', 'p2', 'p3']);
     assertNear(byId(head, 'p1').position, 5, 6);
     assertGaps(head, 0.8);
 
     const tail = run(chainScene(), { type: 'person:remove', id: 'p3' });
-    assert.deepEqual(tail.queue.personIds, ['p0', 'p1', 'p2']);
+    assert.deepEqual(tail.queues[0]!.personIds, ['p0', 'p1', 'p2']);
 
     const none = run(chainScene(1), { type: 'person:remove', id: 'p0' });
     assert.equal(getQueueMode(none), 'empty');
     assert.equal(validateQueueScene(none).valid, true);
   });
 
+  it('outra primeira pessoa abre uma segunda fila independente', () => {
+    const two = run(chainScene(3), { type: 'person:add', person: person('q0', 2, 6) }, { type: 'person:append', id: 'q1' });
+    assert.deepEqual(two.queues.map((queue) => [queue.id, queue.name, queue.personIds]), [
+      ['fila-1', 'Fila 1', ['p0', 'p1', 'p2']],
+      ['fila-2', 'Fila 2', ['q0', 'q1']],
+    ]);
+    assertNear(byId(two, 'q1').position, 2, 5.2);
+    // +1 com origem na Fila 1 continua a Fila 1.
+    const back = run(two, { type: 'person:append', id: 'p3', sourceId: 'p1' });
+    assert.deepEqual(back.queues[0]!.personIds, ['p0', 'p1', 'p2', 'p3']);
+    assert.deepEqual(getChainPeople(back, 'fila-2').map((item) => item.id), ['q0', 'q1']);
+    // Mover a cabeça da Fila 2 não mexe na Fila 1.
+    const moved = run(back, { type: 'person:move', id: 'q0', position: { x: 2, z: 7 } });
+    assert.equal(byId(moved, 'p0'), byId(back, 'p0'));
+    assertNear(byId(moved, 'q1').position, 2, 6.2);
+  });
+
+  it('cada fila tem seu espaçamento; sem fila indicada, todas mudam', () => {
+    const two = run(chainScene(3), { type: 'person:add', person: person('q0', 2, 6) }, { type: 'person:append', id: 'q1' });
+    const one = run(two, { type: 'simulation:spacing', spacingMeters: 1, queueId: 'fila-2' });
+    assert.deepEqual(one.queues.map((queue) => queue.spacingMeters), [0.8, 1]);
+    assertNear(byId(one, 'q1').position, 2, 5);
+    assert.equal(byId(one, 'p1'), byId(two, 'p1'));
+    const next = run(one, { type: 'person:append', id: 'q2' });
+    assertNear(byId(next, 'q2').position, 2, 4);
+    const all = run(one, { type: 'simulation:spacing', spacingMeters: 0.5 });
+    assert.deepEqual(all.queues.map((queue) => queue.spacingMeters), [0.5, 0.5]);
+    assert.equal(all.simulation.spacingMeters, 0.5);
+  });
+
+  it('renomear, apagar uma fila e esvaziar a última pessoa', () => {
+    const two = run(chainScene(2), { type: 'person:add', person: person('q0', 2, 6) });
+    const renamed = run(two, { type: 'queue:rename', id: 'fila-2', name: '  Preferencial ' });
+    assert.equal(renamed.queues[1]!.name, 'Preferencial');
+    assert.equal(applyQueueCommand(two, { type: 'queue:rename', id: 'fila-2', name: '  ' }).valid, false);
+    const removed = run(renamed, { type: 'queue:remove', id: 'fila-1' });
+    assert.deepEqual(removed.queues.map((queue) => queue.id), ['fila-2']);
+    assert.deepEqual(removed.people.map((item) => item.id), ['q0']);
+    const third = run(removed, { type: 'person:add', person: person('r0', 8, 6) });
+    assert.deepEqual(third.queues.map((queue) => [queue.id, queue.name]), [['fila-2', 'Preferencial'], ['fila-3', 'Fila 3']]);
+    const gone = run(third, { type: 'person:remove', id: 'q0' });
+    assert.deepEqual(gone.queues.map((queue) => queue.id), ['fila-3']);
+  });
+
+  it('mover em grupo exige a fila inteira, mas só daquela fila', () => {
+    const two = run(chainScene(2), { type: 'person:add', person: person('q0', 2, 6) }, { type: 'person:append', id: 'q1' });
+    const ids = { posts: [], belts: [], areas: [], people: ['q0', 'q1'] };
+    const moved = run(two, { type: 'group:transform', ids, pivot: { x: 0, z: 0 }, rotationRadians: 0, delta: { x: 1, z: 0 } });
+    assertNear(byId(moved, 'q0').position, 3, 6);
+    assert.equal(byId(moved, 'p0'), byId(two, 'p0'));
+    assert.equal(applyQueueCommand(two, { type: 'group:transform', ids: { ...ids, people: ['q0'] }, pivot: { x: 0, z: 0 }, rotationRadians: 0, delta: { x: 1, z: 0 } }).valid, false);
+  });
+
+  it('pessoas de filas diferentes não podem se sobrepor', () => {
+    const scene = chainScene(2);
+    assert.equal(applyQueueCommand(scene, { type: 'person:add', person: person('q0', 5, 6) }).valid, false);
+  });
+
   it('limpar esvazia pessoas e cadeia', () => {
     const scene = run(chainScene(), { type: 'people:clear' });
     assert.equal(getQueueMode(scene), 'empty');
-    assert.deepEqual(scene.queue.personIds, []);
+    assert.deepEqual(scene.queues, []);
   });
 
   it('operação que sai do ambiente ou colide deixa a cena intacta', () => {
@@ -233,10 +287,10 @@ describe('fila interligada', () => {
     assert.equal(validateQueueScene(valid).valid, true);
     const cases: Array<[string, (scene: ProjectScene) => void, RegExp]> = [
       ['distância', (s) => { s.people[1]!.position.z -= 0.1; }, /espaçamento/],
-      ['referência', (s) => { s.queue.personIds[1] = 'fantasma'; }, /inexistente/],
-      ['repetição', (s) => { s.queue.personIds[2] = 'p0'; }, /repete/],
+      ['referência', (s) => { s.queues[0]!.personIds[1] = 'fantasma'; }, /inexistente/],
+      ['repetição', (s) => { s.queues[0]!.personIds[2] = 'p0'; }, /repete/],
       ['pessoa fora', (s) => { s.people.push(person('solta', 1, 1)); }, /fora da fila/],
-      ['fora da ordem', (s) => { s.queue.personIds.reverse(); s.queue.personIds.push(s.queue.personIds.shift()!); }, /espaçamento/],
+      ['fora da ordem', (s) => { s.queues[0]!.personIds.reverse(); s.queues[0]!.personIds.push(s.queues[0]!.personIds.shift()!); }, /espaçamento/],
       ['percurso', (s) => { s.people[0]!.routeId = 'r'; s.people[0]!.distanceAlongRouteMeters = 0; }, /percurso/],
     ];
     for (const [name, mutate, message] of cases) {
@@ -295,9 +349,9 @@ describe('pessoas legadas', () => {
   it('conversão explícita é determinística e mantém ordem, início e direções', () => {
     const scene = legacy();
     const first = run(scene, { type: 'queue:convert-legacy' });
-    assert.deepEqual(first, run(legacy(), { type: 'queue:convert-legacy' }));
+    assert.deepEqual(first, run(structuredClone(scene), { type: 'queue:convert-legacy' }));
     assert.equal(getQueueMode(first), 'chain');
-    assert.deepEqual(first.queue.personIds, ['a', 'b', 'c']);
+    assert.deepEqual(first.queues[0]!.personIds, ['a', 'b', 'c']);
     assert.deepEqual(byId(first, 'a').position, byId(scene, 'a').position);
     assert.equal(byId(first, 'c').yawRadians, 0.7);
     assertGaps(first, 0.8);

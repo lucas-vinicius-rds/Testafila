@@ -1,4 +1,4 @@
-import type { PointXZ, ProjectScene } from '@testafila/core/contracts/project';
+import type { PointXZ, ProjectScene, QueueChain } from '@testafila/core/contracts/project';
 import type { QueueCommand, QueueHistory } from '@testafila/core/contracts/queue-editor';
 import { sessionPointToProject, type SessionToProject } from '@testafila/core/domain/measured-environment';
 import { createQueueHistory, executeQueueCommand, getChainPeople, redoQueue, undoQueue } from '@testafila/core/domain/queue';
@@ -41,6 +41,8 @@ export type AssemblyState = Readonly<{
   realignMarks: readonly XrPoint[];
   /** Gap found by the last two-point realignment, shown to the user. */
   realignDifferenceMeters: number | null;
+  /** The next tap on the floor starts another queue instead of growing the current one. */
+  startingQueue: boolean;
   rejection: string | null;
 }>;
 
@@ -58,6 +60,7 @@ export function createAssembly(initialScene?: ProjectScene | null): AssemblyStat
     alignment: null,
     realignMarks: [],
     realignDifferenceMeters: null,
+    startingQueue: false,
     rejection: null,
   };
 }
@@ -226,11 +229,30 @@ function pickPost(state: AssemblyState, point: PointXZ, createId: CreateId): Ass
 
 function placeFirstPerson(state: AssemblyState, point: PointXZ, createId: CreateId): AssemblyState {
   const person = { id: createId('person'), routeId: null, distanceAlongRouteMeters: null, position: point, yawRadians: 0 };
-  return run(state, { type: 'person:add', person }, 'A pessoa não cabe neste ponto.');
+  const next = run(state, { type: 'person:add', person }, 'A pessoa não cabe neste ponto.');
+  return next.rejection ? next : { ...next, startingQueue: false };
 }
 
 export function hasPeople(state: AssemblyState): boolean {
   return (currentScene(state)?.people.length ?? 0) > 0;
+}
+
+/** +1, turning and spacing act on the queue placed last. */
+export function currentQueue(state: AssemblyState): QueueChain | null {
+  return currentScene(state)?.queues.at(-1) ?? null;
+}
+
+/** True while the step grows a queue; false while waiting for the first person of one. */
+export function isAppending(state: AssemblyState): boolean {
+  return hasPeople(state) && !state.startingQueue;
+}
+
+export function startQueue(state: AssemblyState): AssemblyState {
+  return { ...state, startingQueue: true, rejection: null };
+}
+
+export function cancelNewQueue(state: AssemblyState): AssemblyState {
+  return { ...state, startingQueue: false, rejection: null };
 }
 
 /** Whatever the current step does with a point on the floor. */
@@ -242,22 +264,22 @@ export function placeAtHit(state: AssemblyState, hit: XrPoint, createId: CreateI
   if (!point) return state;
   if (state.step === 'posts') return placePost(state, point, createId);
   if (state.step === 'belts') return pickPost(state, point, createId);
-  return hasPeople(state) ? state : placeFirstPerson(state, point, createId);
+  return isAppending(state) ? state : placeFirstPerson(state, point, createId);
 }
 
 export function appendPerson(state: AssemblyState, createId: CreateId): AssemblyState {
-  return run(state, { type: 'person:append', id: createId('person') }, 'Não há espaço para mais uma pessoa atrás da fila.');
+  return run(state, { type: 'person:append', id: createId('person'), queueId: currentQueue(state)?.id }, 'Não há espaço para mais uma pessoa atrás da fila.');
 }
 
 export function turnQueue(state: AssemblyState, radians: number): AssemblyState {
   const scene = currentScene(state);
-  const first = scene ? getChainPeople(scene)[0] : undefined;
+  const first = scene ? getChainPeople(scene, currentQueue(state)?.id)[0] : undefined;
   if (!first) return state;
   return run(state, { type: 'person:rotate', id: first.id, yawRadians: first.yawRadians + radians }, 'A fila não cabe nesta direção.');
 }
 
 export function setSpacing(state: AssemblyState, spacingMeters: number): AssemblyState {
-  return run(state, { type: 'simulation:spacing', spacingMeters }, 'A fila não cabe com este espaçamento.');
+  return run(state, { type: 'simulation:spacing', spacingMeters, queueId: currentQueue(state)?.id }, 'A fila não cabe com este espaçamento.');
 }
 
 export function canUndo(state: AssemblyState): boolean {
@@ -295,7 +317,7 @@ export function discardAreaDraft(state: AssemblyState): AssemblyState {
 export function goToStep(state: AssemblyState, step: AssemblyStep): AssemblyState {
   if (step === 'corners' || !state.history) return state;
   if (state.areaDraft.length > 0) return rejected(state, 'Feche esta área ou desfaça os cantos dela antes de mudar de etapa.');
-  return { ...state, step, draftRedo: [], beltStartPostId: null, rejection: null };
+  return { ...state, step, draftRedo: [], beltStartPostId: null, startingQueue: false, rejection: null };
 }
 
 export function canReview(state: AssemblyState): boolean {

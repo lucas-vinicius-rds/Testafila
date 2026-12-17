@@ -17,13 +17,13 @@ const measurement = z.object({
 }).strict();
 const environment = z.object({ perimeter: z.array(vertex).min(3).max(500), wallHeightMeters: z.number().finite().positive().max(50), measurement, confirmedAt: z.string().datetime({ offset: true }).nullable() }).strict();
 const sceneSchema = z.object({
-  schemaVersion: z.literal(2), units: z.literal('meters'), coordinateSystem: z.literal('right-handed-y-up-xz-floor'),
+  schemaVersion: z.literal(3), units: z.literal('meters'), coordinateSystem: z.literal('right-handed-y-up-xz-floor'),
   environment,
   restrictedAreas: z.array(z.object({ id, name: z.string().trim().min(1).max(100), vertices: z.array(vertex).min(3).max(500) }).strict()).max(200),
   posts: z.array(z.object({ id, position: point, heightMeters: z.number().finite().positive().max(50), baseRadiusMeters: z.number().finite().positive().max(100) }).strict()).max(5000),
   belts: z.array(z.object({ id, fromPostId: id, toPostId: id, heightMeters: z.number().finite().positive().max(50) }).strict()).max(5000),
   routes: z.array(z.object({ id, points: z.array(vertex).min(2).max(5000) }).strict()).max(500),
-  queue: z.object({ personIds: z.array(id).max(10000) }).strict(),
+  queues: z.array(z.object({ id, name: z.string().trim().min(1).max(40), spacingMeters: z.number().finite().positive(), personIds: z.array(id).min(1).max(10000) }).strict()).max(200),
   people: z.array(z.object({ id, routeId: id.nullable(), distanceAlongRouteMeters: z.number().finite().nonnegative().nullable(), position: point, yawRadians: z.number().finite() }).strict().refine(
     (person) => (person.routeId === null) === (person.distanceAlongRouteMeters === null),
     'Pessoa livre exige routeId e distanceAlongRouteMeters nulos juntos',
@@ -43,8 +43,10 @@ export function validateSaveProjectInput(input: unknown, isCreation: boolean): S
   if (isCreation ? parsed.data.expectedRevision !== null : parsed.data.expectedRevision === null) {
     bad(isCreation ? 'expectedRevision deve ser null na criação' : 'expectedRevision deve ser inteiro positivo na atualização');
   }
-  if ((parsed.data.scene as { schemaVersion?: unknown } | null)?.schemaVersion !== 2) {
-    bad('Salvamento exige schemaVersion 2');
+  // v2 (fila única) ainda chega de clientes abertos antes da atualização: vira v3 ao salvar.
+  const version = (parsed.data.scene as { schemaVersion?: unknown } | null)?.schemaVersion;
+  if (version !== 2 && version !== 3) {
+    bad('Salvamento exige schemaVersion 3');
   }
   const scene = validateProjectScene(parsed.data.scene);
   if (isCreation && getQueueMode(scene) === 'legacy') bad('Projeto novo não pode ter pessoas fora da fila');

@@ -9,7 +9,7 @@ const none: GroupIds = { posts: [], belts: [], areas: [], people: [] };
 
 function base(): ProjectScene {
   return {
-    schemaVersion: 2, units: 'meters', coordinateSystem: 'right-handed-y-up-xz-floor',
+    schemaVersion: 3, units: 'meters', coordinateSystem: 'right-handed-y-up-xz-floor',
     environment: createRectangleEnvironment({ widthMeters: 12, depthMeters: 10 }),
     restrictedAreas: [{ id: 'a', name: 'Caixa', vertices: [{ id: 'v1', x: 8, z: 1 }, { id: 'v2', x: 9, z: 1 }, { id: 'v3', x: 9, z: 2 }, { id: 'v4', x: 8, z: 2 }] }],
     posts: [
@@ -22,7 +22,7 @@ function base(): ProjectScene {
       { id: 'b2', fromPostId: 'p2', toPostId: 'p3', heightMeters: 0.86 },
     ],
     routes: [],
-    queue: { personIds: [] },
+    queues: [],
     people: [],
     simulation: { spacingMeters: 0.8, personHeightMeters: 1.7, personRadiusMeters: 0.22, clearanceMeters: 0.05 },
   };

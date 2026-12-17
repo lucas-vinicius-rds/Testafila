@@ -23,13 +23,13 @@ function sceneV1() {
 }
 
 describe('migração de cena', () => {
-  it('leva v1 para v2 sem perder dados e sem converter pessoas', () => {
+  it('leva v1 para v3 sem perder dados e sem converter pessoas', () => {
     const input = sceneV1();
     const scene = migrateProjectScene(input);
-    const { schemaVersion, queue, ...rest } = scene;
+    const { schemaVersion, queues, ...rest } = scene;
     const { schemaVersion: _old, ...original } = input;
-    assert.equal(schemaVersion, 2);
-    assert.deepEqual(queue, { personIds: [] });
+    assert.equal(schemaVersion, 3);
+    assert.deepEqual(queues, []);
     assert.deepEqual(rest, original);
     assert.equal(getQueueMode(scene), 'legacy');
     assert.equal(validateQueueScene(scene).valid, true);
@@ -42,13 +42,22 @@ describe('migração de cena', () => {
     assert.deepEqual(input, snapshot);
   });
 
-  it('é idempotente: v2 volta como a mesma instância', () => {
+  it('leva a fila única da v2 para a Fila 1, com o espaçamento do projeto', () => {
+    const v2 = { ...sceneV1(), schemaVersion: 2, queue: { personIds: [] as string[] } };
+    const empty = migrateProjectScene(v2);
+    assert.deepEqual(empty.queues, []);
+    assert.equal('queue' in empty, false);
+    const linked = migrateProjectScene({ ...v2, queue: { personIds: ['a', 'b'] } });
+    assert.deepEqual(linked.queues, [{ id: 'fila-1', name: 'Fila 1', spacingMeters: 1, personIds: ['a', 'b'] }]);
+  });
+
+  it('é idempotente: v3 volta como a mesma instância', () => {
     const scene = migrateProjectScene(sceneV1());
     assert.equal(migrateProjectScene(scene), scene);
   });
 
   it('rejeita versão desconhecida e entrada vazia', () => {
-    for (const input of [{ schemaVersion: 3 }, { schemaVersion: '1' }, {}, null, undefined]) {
+    for (const input of [{ schemaVersion: 4 }, { schemaVersion: '1' }, {}, null, undefined]) {
       assert.throws(() => migrateProjectScene(input), /incompatível/);
     }
   });

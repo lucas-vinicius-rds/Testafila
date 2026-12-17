@@ -12,7 +12,7 @@ import { createHitStabilizer } from '../session/hit-stabilizer.ts';
 import type { XrPoint } from '../xr-check/xr-check-logic.ts';
 import {
   appendPerson, ASSEMBLY_STEPS, canRedo, canReview, canUndo, closeArea, closePlan, createAssembly, currentDraft, currentScene, discardAreaDraft, goToStep,
-  hasPeople, hasWork, needsRealignment, PERSON_TURN_RADIANS, placeAtHit, postNear, realignTargets, redo, relocateCorners, restartRealignment, sceneForReview,
+  cancelNewQueue, currentQueue, isAppending, startQueue, hasWork, needsRealignment, PERSON_TURN_RADIANS, placeAtHit, postNear, realignTargets, redo, relocateCorners, restartRealignment, sceneForReview,
   sessionEnded, setSpacing, SPACING_OPTIONS_METERS, turnQueue, undo, type AssemblyState, type AssemblyStep,
 } from './assembly-state.ts';
 import styles from './ar-assembly.module.css';
@@ -52,7 +52,12 @@ function stepGuidance(state: AssemblyState): string {
       : 'Opcional: marque lugares onde a fila não pode passar, como balcão ou coluna. Sem isso, toque em Próxima.';
     case 'posts': return 'Leve o círculo até onde fica cada poste. Depois, em Próxima, ligue os postes com fitas.';
     case 'belts': return state.beltStartPostId ? 'Agora aponte para o outro poste da fita.' : 'Aponte para o primeiro poste da fita.';
-    case 'people': return hasPeople(state) ? 'Gire a fila e use +1 para aumentar.' : 'Leve o círculo até o início da fila.';
+    case 'people': {
+      const queues = currentScene(state)?.queues ?? [];
+      if (state.startingQueue) return 'Leve o círculo até o início da nova fila.';
+      if (!queues.length) return 'Leve o círculo até o início da fila.';
+      return queues.length > 1 ? `${queues.at(-1)!.name}: gire e use +1 para aumentar.` : 'Gire a fila e use +1 para aumentar.';
+    }
   }
 }
 
@@ -63,7 +68,7 @@ function primaryLabel(state: AssemblyState): string {
     case 'areas': return state.areaDraft.length ? `Marcar canto ${state.areaDraft.length + 1} da área` : 'Marcar canto de área restrita';
     case 'posts': return 'Colocar poste';
     case 'belts': return 'Escolher poste';
-    case 'people': return hasPeople(state) ? '+1 pessoa' : 'Colocar primeira pessoa';
+    case 'people': return isAppending(state) ? '+1 pessoa' : state.startingQueue ? 'Começar nova fila aqui' : 'Colocar primeira pessoa';
   }
 }
 
@@ -285,7 +290,7 @@ export function ArAssembly({ initialScene, onComplete, onUseTypedMeasures, onCan
   const stepIndex = ASSEMBLY_STEPS.indexOf(state.step);
   const previousStep = stepIndex > 1 ? ASSEMBLY_STEPS[stepIndex - 1] : null;
   const nextStep = ASSEMBLY_STEPS[stepIndex + 1] ?? null;
-  const appending = state.step === 'people' && hasPeople(state) && !realigning;
+  const appending = state.step === 'people' && isAppending(state) && !realigning;
   const suspended = tracking === 'lost' || tracking === 'hidden';
   // The floor is known and the circle is on it: a tap is accepted and waits for it to firm.
   const aiming = tracking === 'surface' || (tracking === 'searching' && floorHint === 'none');
@@ -294,7 +299,7 @@ export function ArAssembly({ initialScene, onComplete, onUseTypedMeasures, onCan
   const closingWall = closingWallMeters(draft);
   const unavailable = capability.status !== 'checking' && capability.status !== 'supported';
   const work = hasWork(state);
-  const spacing = scene?.simulation.spacingMeters;
+  const spacing = currentQueue(state)?.spacingMeters ?? scene?.simulation.spacingMeters;
   const failure = startFailure ?? (unavailable ? UNAVAILABLE : null);
 
   const exitPanel = <div className={styles.panel}>
@@ -329,7 +334,9 @@ export function ArAssembly({ initialScene, onComplete, onUseTypedMeasures, onCan
         <button type="button" className={styles.tool} aria-label="Girar a fila 15 graus para um lado" onClick={() => commit(turnQueue(stateRef.current, -PERSON_TURN_RADIANS))}>−15°</button>
         <button type="button" className={styles.tool} aria-label="Girar a fila 15 graus para o outro lado" onClick={() => commit(turnQueue(stateRef.current, PERSON_TURN_RADIANS))}>+15°</button>
         {SPACING_OPTIONS_METERS.map((option) => <button key={option} type="button" className={option === spacing ? styles.toolActive : styles.tool} aria-pressed={option === spacing} aria-label={`Espaçamento de ${formatMeters(option)}`} onClick={() => commit(setSpacing(stateRef.current, option))}>{String(option).replace('.', ',')}</button>)}
+        <button type="button" className={styles.tool} aria-label="Começar outra fila" onClick={() => commit(startQueue(stateRef.current))}>Nova fila</button>
       </div>}
+      {state.step === 'people' && state.startingQueue && !realigning && <button type="button" className={styles.secondary} onClick={() => commit(cancelNewQueue(stateRef.current))}>Voltar à fila atual</button>}
       <button type="button" className={styles.primary} disabled={!canPlace} onClick={appending ? () => commit(appendPerson(stateRef.current, createId)) : placeHere}>{placing ? 'Segure parado…' : primaryLabel(state)}</button>
       {!realigning && <>
         <div className={styles.row}>

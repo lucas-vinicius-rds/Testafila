@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import type { Belt, PointXZ, ProjectScene, PersonPlacement, RestrictedArea, Stanchion, Vertex } from "@testafila/core/contracts/project";
+import type { Belt, PointXZ, ProjectScene, PersonPlacement, QueueChain, RestrictedArea, Stanchion, Vertex } from "@testafila/core/contracts/project";
 import type { EditorSelection, GroupIds, QueueCommand, QueueHistory } from "@testafila/core/contracts/queue-editor";
 import type {
   SceneViewerProps,
@@ -16,7 +16,7 @@ import {
   applyQueueCommand,
   createQueueHistory,
   executeQueueCommand,
-  getChainPeople,
+  findQueueOf,
   getQueueMode,
   getQueueStats,
   redoQueue,
@@ -26,6 +26,7 @@ import {
 import { buildQueueTemplate, defaultQueueTemplate, type QueueTemplateParams } from "@testafila/core/domain/queue/templates";
 import { queueErrorsForUser } from "./queue-errors";
 import { QueueTemplatePanel } from "./queue-template-panel";
+import { QueueList } from "./queue-list";
 import { ScenePreview } from "./scene-preview";
 import { UndoRedoBar } from "./undo-redo-bar";
 import { ItemThumbnail } from "./item-thumbnail";
@@ -69,7 +70,8 @@ function previewTemplate(base: ProjectScene, draft: TemplateDraft): TemplatePrev
     };
   }
   let scene = added.scene;
-  if (draft.fill && getQueueMode(scene) === "empty") {
+  // O modelo com pessoas abre uma fila nova, ao lado das que já existem.
+  if (draft.fill && getQueueMode(scene) !== "legacy") {
     const head: PersonPlacement = { id: newId("person"), routeId: null, distanceAlongRouteMeters: null, ...layout.head };
     const withHead = applyQueueCommand(scene, { type: "person:add", person: head });
     if (withHead.valid) {
@@ -124,6 +126,8 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
   const [placementPreview, setPlacementPreview] = useState<{ kind: "post" | "person"; point: PointXZ } | null>(null);
   const [moveSelectedMode, setMoveSelectedMode] = useState(false);
   const [templateDraft, setTemplateDraft] = useState<TemplateDraft | null>(null);
+  /** Fila que recebe +1 e Preencher quando nenhuma pessoa está selecionada. */
+  const [activeQueueId, setActiveQueueId] = useState<string | null>(null);
   const [cameraAction, setCameraAction] = useState<{ id: number; type: CameraActionType }>();
   const cameraActionId = useRef(0);
   const lastAppendAt = useRef(0);
@@ -136,11 +140,16 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
   const validation = useMemo(() => validateQueueScene(scene), [scene]);
   const stats = useMemo(() => getQueueStats(scene), [scene]);
   const queueMode = useMemo(() => getQueueMode(scene), [scene]);
-  const lastPersonId = useMemo(() => getChainPeople(scene).at(-1)?.id ?? null, [scene]);
   const selectedPost = selection?.kind === "post" ? scene.posts.find((post) => post.id === selection.id) : undefined;
   const selectedPerson = selection?.kind === "person" ? scene.people.find((person) => person.id === selection.id) : undefined;
   const selectedArea = selection?.kind === "area" ? scene.restrictedAreas.find((area) => area.id === selection.id) : undefined;
   const selectedBelt = selection?.kind === "belt" ? scene.belts.find((belt) => belt.id === selection.id) : undefined;
+  // A pessoa selecionada decide a fila; sem seleção vale a escolhida na lista, senão a última criada.
+  const activeQueue: QueueChain | null = (selectedPerson ? findQueueOf(scene, selectedPerson.id) : undefined)
+    ?? scene.queues.find((queue) => queue.id === activeQueueId)
+    ?? scene.queues.at(-1)
+    ?? null;
+  const lastPersonId = activeQueue?.personIds.at(-1) ?? null;
   const showInspector = !compactLayout || inspectorOpen;
 
   useEffect(() => {
@@ -195,7 +204,8 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
   }, [run]);
 
   const placePerson = useCallback((point: PointXZ) => {
-    if (scene.people.length > 0) return;
+    if (getQueueMode(scene) === "legacy") return;
+    const first = scene.queues.length === 0;
     const person: PersonPlacement = {
       id: newId("person"),
       routeId: null,
@@ -203,12 +213,13 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
       position: point,
       yawRadians: 0,
     };
-    if (run({ type: "person:add", person }, "Início da fila definido. Gire se precisar e use +1.")) {
+    if (run({ type: "person:add", person }, first ? "Início da fila definido. Gire se precisar e use +1." : "Nova fila criada. Gire se precisar e use +1 ou Preencher.")) {
       setSelection({ kind: "person", id: person.id });
+      setActiveQueueId(null);
       setInspectorOpen(true);
       setTool("select");
     }
-  }, [run, scene.people.length]);
+  }, [run, scene]);
 
   const templatePreview = useMemo(() => templateDraft ? previewTemplate(scene, templateDraft) : null, [scene, templateDraft]);
 
@@ -220,7 +231,7 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
     setInspectorOpen(true);
     setError("");
     setMessage("Arraste no piso para posicionar o modelo. Ele só entra na planta ao usar.");
-    setTemplateDraft({ params: defaultQueueTemplate("zigzag", sceneCenter(scene)), fill: getQueueMode(scene) === "empty" });
+    setTemplateDraft({ params: defaultQueueTemplate("zigzag", sceneCenter(scene)), fill: getQueueMode(scene) !== "legacy" });
   }, [scene]);
 
   const cancelTemplate = useCallback(() => {
@@ -498,15 +509,16 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
     if (now - lastAppendAt.current < 350) return;
     lastAppendAt.current = now;
     const id = newId("person");
-    if (run({ type: "person:append", id }, "Pessoa adicionada ao fim da fila.")) {
+    if (run({ type: "person:append", id, queueId: activeQueue?.id }, scene.queues.length > 1 && activeQueue ? `Pessoa adicionada ao fim da ${activeQueue.name}.` : "Pessoa adicionada ao fim da fila.")) {
       setSelection({ kind: "person", id });
       setInspectorOpen(true);
     }
   }
 
   function fillQueue() {
-    const before = scene.queue.personIds.length;
-    const result = executeQueueCommand(history, { type: "queue:fill", idPrefix: `${newId("person")}-` });
+    if (!activeQueue) return;
+    const before = activeQueue.personIds.length;
+    const result = executeQueueCommand(history, { type: "queue:fill", idPrefix: `${newId("person")}-`, queueId: activeQueue.id });
     if (!result.valid) {
       setError(queueErrorsForUser(result.errors, "Não há espaço livre atrás da última pessoa.").join(" "));
       setMessage("");
@@ -514,9 +526,40 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
     }
     setHistory(result.history);
     onSceneChange(result.history.present);
-    const added = result.history.present.queue.personIds.length - before;
+    const added = (result.history.present.queues.find((queue) => queue.id === activeQueue.id)?.personIds.length ?? before) - before;
     setError("");
     setMessage(added === 1 ? "1 pessoa adicionada seguindo a fila." : `${added} pessoas adicionadas seguindo a fila. Desfazer remove todas.`);
+  }
+
+  function startNewQueue() {
+    setSelection(null);
+    setMultiSelection(null);
+    setTool("person");
+    setInteractionMode("edit");
+    setInspectorOpen(true);
+    setError("");
+    setMessage("Toque no piso onde a nova fila começa.");
+  }
+
+  function activateQueue(queue: QueueChain) {
+    setActiveQueueId(queue.id);
+    if (selectedPerson && !queue.personIds.includes(selectedPerson.id)) setSelection(null);
+  }
+
+  function renameQueue(queue: QueueChain, name: string) {
+    run({ type: "queue:rename", id: queue.id, name }, "Nome da fila atualizado.");
+  }
+
+  function setQueueSpacing(queue: QueueChain, spacingMeters: number) {
+    if (spacingMeters === queue.spacingMeters) return;
+    run({ type: "simulation:spacing", spacingMeters, queueId: queue.id }, `Espaçamento atualizado na ${queue.name}.`);
+  }
+
+  function removeQueue(queue: QueueChain) {
+    if (run({ type: "queue:remove", id: queue.id }, `${queue.name} apagada. Desfazer traz de volta.`)) {
+      if (selectedPerson && queue.personIds.includes(selectedPerson.id)) setSelection(null);
+      if (activeQueueId === queue.id) setActiveQueueId(null);
+    }
   }
 
   function convertLegacyQueue() {
@@ -844,6 +887,7 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
           <div className="queue-canvas-foot">
             <span>{stats.peopleCount === 1 ? "1 pessoa" : `${formatMeters(stats.peopleCount)} pessoas`}</span>
             {scene.routes.length > 0 && <span>{formatMeters(stats.routeLengthMeters)} m em percursos</span>}
+            {scene.queues.length > 1 && <span>{scene.queues.length} filas</span>}
             <span>{scene.restrictedAreas.length} áreas</span>
             {gridStep && <span>Grade {gridStep} m</span>}
           </div>
@@ -898,7 +942,7 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
               <span>Fita</span>
             </button>
 
-            {templateDraft ? null : queueMode === "empty" ? (
+            {templateDraft ? null : queueMode === "empty" || tool === "person" ? (
               <button
                 type="button"
                 className={tool === "person" ? "palette-item active" : "palette-item"}
@@ -908,25 +952,25 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
                 onPointerUp={onPalettePointerUp}
                 onPointerCancel={cancelPalettePointer}
                 onLostPointerCapture={cancelPalettePointer}
-                aria-label="Posicionar início da fila"
+                aria-label={queueMode === "empty" ? "Posicionar início da fila" : "Posicionar início de uma nova fila"}
               >
                 <ItemThumbnail kind="person" />
-                <span>Início da fila</span>
+                <span>{queueMode === "empty" ? "Início da fila" : "Início da nova fila"}</span>
               </button>
             ) : (
               <button
                 type="button"
                 className="palette-item"
                 onClick={queueMode === "chain" ? appendPerson : convertLegacyQueue}
-                aria-label={queueMode === "chain" ? "Acrescentar uma pessoa no fim da fila" : "Ligar as pessoas soltas em uma fila"}
+                aria-label={queueMode === "chain" ? `Acrescentar uma pessoa no fim da ${activeQueue?.name ?? "fila"}` : "Ligar as pessoas soltas em uma fila"}
               >
                 <ItemThumbnail kind="person" />
                 <span>{queueMode === "chain" ? "+1 pessoa" : "Ligar fila"}</span>
               </button>
             )}
 
-            {queueMode === "chain" && !templateDraft && (
-              <button type="button" className="palette-item" onClick={fillQueue} aria-label="Preencher a fila com pessoas atrás da última, seguindo o corredor">
+            {queueMode === "chain" && !templateDraft && tool !== "person" && (
+              <button type="button" className="palette-item" onClick={fillQueue} aria-label={`Preencher a ${activeQueue?.name ?? "fila"} com pessoas atrás da última, seguindo o corredor`}>
                 <ItemThumbnail kind="person" />
                 <span>Preencher fila</span>
               </button>
@@ -936,7 +980,7 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
           {templateDraft ? (
             <QueueTemplatePanel
               params={templateDraft.params}
-              canFill={queueMode === "empty"}
+              canFill={queueMode !== "legacy"}
               fill={templateDraft.fill}
               error={templatePreview?.error ?? ""}
               peopleCount={templatePreview?.ghost.people.length ?? 0}
@@ -972,7 +1016,7 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
             {tool === "post"
               ? "Arraste um poste ou toque no piso para adicionar."
               : tool === "person"
-              ? "Toque no piso para definir o início da fila."
+              ? queueMode === "empty" ? "Toque no piso para definir o início da fila." : "Toque no piso para definir o início da nova fila. As outras filas não mudam."
               : tool === "belt"
               ? "Toque no primeiro poste e depois no segundo para ligar."
               : tool === "area"
@@ -1107,15 +1151,29 @@ export function QueueEditor({ initialScene, mode, onSceneChange, onBack, onConti
           )}
           {selection?.kind === "route" && <RouteInspector onClose={() => setSelection(null)} onDelete={removeSelection} />}
 
+          {queueMode === "chain" && !templateDraft && (
+            <QueueList
+              queues={scene.queues}
+              activeId={activeQueue?.id ?? null}
+              onActivate={activateQueue}
+              onRename={renameQueue}
+              onSpacing={setQueueSpacing}
+              onRemove={removeQueue}
+              onNew={startNewQueue}
+            />
+          )}
+
           <div className="editor-utility-row">
-            <label>
-              Espaçamento da fila
-              <select value={scene.simulation.spacingMeters} onChange={(event) => updateSpacing(event.target.value)}>
-                <option value="0.5">0,5 m (compacto)</option>
-                <option value="0.8">0,8 m (padrão)</option>
-                <option value="1">1,0 m (confortável)</option>
-              </select>
-            </label>
+            {queueMode === "chain" ? <span /> : (
+              <label>
+                Espaçamento da fila
+                <select value={scene.simulation.spacingMeters} onChange={(event) => updateSpacing(event.target.value)}>
+                  <option value="0.5">0,5 m (compacto)</option>
+                  <option value="0.8">0,8 m (padrão)</option>
+                  <option value="1">1,0 m (confortável)</option>
+                </select>
+              </label>
+            )}
             <span>{scene.people.length} pessoas na planta</span>
           </div>
 

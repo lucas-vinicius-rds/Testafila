@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import type { Belt, PointXZ, ProjectScene, Stanchion } from '@testafila/core/contracts/project';
 import type { EditorSelection } from '@testafila/core/contracts/queue-editor';
+import { findQueueOf } from '@testafila/core/domain/queue';
 import { AppendPersonButton, worldUnitsPerPixel } from './append-person-button';
 import { calculateAreaDistances } from './area-distances';
 import type { AreaWallDistances, CanvasTool, FloorProjector, GridStepMeters, InteractionMode, SceneViewerProps } from '@testafila/core/contracts/scene-viewer';
@@ -240,8 +241,8 @@ function DraftArea({ vertices }: { vertices: PointXZ[] }) {
   const outline = useMemo(() => { const g = new THREE.BufferGeometry(); if (vertices.length) g.setFromPoints(vertices.map((p) => new THREE.Vector3(p.x, 0.04, p.z))); return g; }, [vertices]);
   useEffect(() => () => outline.dispose(), [outline]);
   return <group raycast={() => null}>
-    {geometry && <mesh raycast={() => null}><primitive object={geometry} attach="geometry" /><meshBasicMaterial color={palette.area} transparent opacity={0.55} side={THREE.DoubleSide} depthWrite={false} /></mesh>}
-    {vertices.length > 1 && <lineLoop raycast={() => null}><primitive object={outline} attach="geometry" /><lineBasicMaterial color={palette.green} /></lineLoop>}
+    {geometry && <mesh raycast={() => null}><primitive object={geometry} attach="geometry" /><meshBasicMaterial color={palette.alert} transparent opacity={0.3} side={THREE.DoubleSide} depthWrite={false} /></mesh>}
+    {vertices.length > 1 && <lineLoop raycast={() => null}><primitive object={outline} attach="geometry" /><lineBasicMaterial color={palette.alert} /></lineLoop>}
   </group>;
 }
 
@@ -286,7 +287,7 @@ function createLabelTexture(text: string, kind: 'dimension' | 'area', selected: 
   context.textBaseline = 'middle';
   context.fillStyle = '#f8f6ef';
   context.fillRect(0, 0, canvas.width, canvas.height);
-  context.strokeStyle = selected ? palette.dark : kind === 'dimension' ? palette.green : '#c8c5b8';
+  context.strokeStyle = selected ? palette.dark : kind === 'dimension' ? palette.green : palette.alert;
   context.lineWidth = selected ? 6 : 3;
   context.strokeRect(context.lineWidth / 2, context.lineWidth / 2, canvas.width - context.lineWidth, canvas.height - context.lineWidth);
   context.fillStyle = palette.dark;
@@ -407,11 +408,12 @@ function AreaPolygon({ area, perimeter }: { area: ProjectScene['restrictedAreas'
   return <group position={[delta.x, 0, delta.z]}>
     <mesh {...handlers}>
       <primitive object={geometry} attach="geometry" />
-      <meshStandardMaterial color={ownPreview?.invalid ? palette.alert : palette.area} transparent opacity={selected ? 0.95 : 0.85} side={THREE.DoubleSide} />
+      {/* Vermelho translúcido; a posição recusada no arraste fica quase opaca. */}
+      <meshBasicMaterial color={palette.alert} transparent opacity={ownPreview?.invalid ? 0.85 : selected ? 0.5 : 0.34} side={THREE.DoubleSide} depthWrite={false} />
     </mesh>
+    <lineLoop raycast={() => null}><primitive object={outline} attach="geometry" /><lineBasicMaterial color={selected ? palette.dark : palette.alert} /></lineLoop>
     {singleSelected && canDrag && !multi.size && <AreaVertexHandles area={area} vertices={vertices} />}
     <SceneLabel kind="area" text={area.name} selected={selected} position={label} />
-    {selected && <lineLoop raycast={() => null}><primitive object={outline} attach="geometry" /><lineBasicMaterial color={palette.dark} linewidth={2} /></lineLoop>}
     {selected && guideLines && distances && (
       <group raycast={() => null}>
         <lineSegments raycast={() => null}><primitive object={guideLines.geo} attach="geometry" /><lineBasicMaterial color={palette.green} transparent opacity={0.65} /></lineSegments>
@@ -531,27 +533,35 @@ function RouteObject({ route }: { route: ProjectScene['routes'][number] }) {
 
 // Mesma regra do domínio, para o arraste mostrar onde a pessoa vai parar:
 // a primeira leva a fila; as demais ficam à distância do espaçamento da anterior.
+/** Fila da pessoa e a posição dela nessa fila. */
+function chainSlot(scene: ProjectScene, personId: string) {
+  const queue = findQueueOf(scene, personId);
+  return queue ? { queue, index: queue.personIds.indexOf(personId) } : null;
+}
+
 function personPreviewDelta(person: ProjectScene['people'][number], scene: ProjectScene, previous: ProjectScene['people'][number] | undefined, preview: DragPreview | null): PointXZ {
   if (preview?.selection.kind !== 'person') return { x: 0, z: 0 };
-  if (preview.selection.id === scene.queue.personIds[0]) return preview.delta;
+  const slot = chainSlot(scene, person.id);
+  // Arrastar a primeira pessoa leva a fila dela inteira, e só ela.
+  if (slot && preview.selection.id === slot.queue.personIds[0]) return preview.delta;
   if (preview.selection.id !== person.id) return { x: 0, z: 0 };
   if (!previous) return preview.delta;
   const dx = person.position.x + preview.delta.x - previous.position.x;
   const dz = person.position.z + preview.delta.z - previous.position.z;
   const distance = Math.hypot(dx, dz);
   if (distance < 1e-6) return { x: 0, z: 0 };
-  const spacing = scene.simulation.spacingMeters;
+  const spacing = slot?.queue.spacingMeters ?? scene.simulation.spacingMeters;
   return { x: previous.position.x + (dx / distance) * spacing - person.position.x, z: previous.position.z + (dz / distance) * spacing - person.position.z };
 }
 
 function ChainGuide({ scene }: { scene: ProjectScene }) {
   const { selection } = useSceneInteraction();
   if (selection?.kind !== 'person') return null;
-  const index = scene.queue.personIds.indexOf(selection.id);
-  if (index < 1) return null;
-  const previous = scene.people.find((item) => item.id === scene.queue.personIds[index - 1]);
+  const slot = chainSlot(scene, selection.id);
+  if (!slot || slot.index < 1) return null;
+  const previous = scene.people.find((item) => item.id === slot.queue.personIds[slot.index - 1]);
   if (!previous) return null;
-  const radius = scene.simulation.spacingMeters;
+  const radius = slot.queue.spacingMeters;
   return <mesh position={[previous.position.x, 0.03, previous.position.z]} rotation={[-Math.PI / 2, 0, 0]} raycast={() => null}>
     <ringGeometry args={[radius - 0.012, radius + 0.012, 64]} /><meshBasicMaterial color={palette.green} transparent opacity={0.6} side={THREE.DoubleSide} depthWrite={false} />
   </mesh>;
@@ -561,10 +571,11 @@ function PersonObject({ person, scene, maxPickWorldSize }: { person: ProjectScen
   const { selection, onAppendPerson, preview, multi } = useSceneInteraction();
   const handlers = useEntityHandlers({ kind: 'person', id: person.id }, true);
   const selected = (selection?.kind === 'person' && selection.id === person.id) || multi.has(person.id);
-  const chainIndex = scene.queue.personIds.indexOf(person.id);
-  const previous = chainIndex > 0 ? scene.people.find((item) => item.id === scene.queue.personIds[chainIndex - 1]) : undefined;
+  const slot = chainSlot(scene, person.id);
+  const previous = slot && slot.index > 0 ? scene.people.find((item) => item.id === slot.queue.personIds[slot.index - 1]) : undefined;
   const delta = personPreviewDelta(person, scene, previous, preview);
-  const invalid = preview?.invalid === true && preview.selection.kind === 'person' && (preview.selection.id === person.id || preview.selection.id === scene.queue.personIds[0]);
+  const invalid = preview?.invalid === true && preview.selection.kind === 'person' && (preview.selection.id === person.id || preview.selection.id === slot?.queue.personIds[0]);
+  const spacing = slot?.queue.spacingMeters ?? scene.simulation.spacingMeters;
   const bodyColor = invalid ? palette.alert : palette.person;
   const height = scene.simulation.personHeightMeters;
   const radius = scene.simulation.personRadiusMeters;
@@ -585,7 +596,8 @@ function PersonObject({ person, scene, maxPickWorldSize }: { person: ProjectScen
     </group>)}
     <mesh position={[0, height * 0.88, radius * 0.025]}><sphereGeometry args={[headRadius, 16, 12]} /><meshStandardMaterial color={palette.dark} /></mesh>
     <mesh position={[0, height * 0.61, radius * 0.455]}><boxGeometry args={[radius * 0.38, height * 0.035, radius * 0.025]} /><meshStandardMaterial color={palette.green} /></mesh>
-    {selected && onAppendPerson && <AppendPersonButton spacingMeters={scene.simulation.spacingMeters} heightMeters={height} onAppend={() => onAppendPerson(person.id)} />}
+    {slot?.index === 0 && scene.queues.length > 1 && <SceneLabel kind="dimension" selected={selected} text={slot.queue.name} position={[0, height + 0.35, 0]} />}
+    {selected && onAppendPerson && <AppendPersonButton spacingMeters={spacing} heightMeters={height} onAppend={() => onAppendPerson(person.id)} />}
   </group>;
 }
 
@@ -604,7 +616,7 @@ function QueueObjects({ scene }: { scene: ProjectScene }) {
     for (const person of scene.people) {
       points.push({ kind: 'person', id: person.id, position: person.position });
       if (onAppendPerson && selection?.kind === 'person' && selection.id === person.id) {
-        const spacing = scene.simulation.spacingMeters;
+        const spacing = findQueueOf(scene, person.id)?.spacingMeters ?? scene.simulation.spacingMeters;
         points.push({ kind: 'append', id: person.id, position: { x: person.position.x - Math.sin(person.yawRadians) * spacing, z: person.position.z - Math.cos(person.yawRadians) * spacing } });
       }
     }
@@ -633,12 +645,12 @@ function QueueObjects({ scene }: { scene: ProjectScene }) {
         }
       }
       let maxSize = Number.isFinite(nearest) ? Math.min(0.85, nearest * 0.65) : 0.85;
-      if (point.kind === 'person') maxSize = Math.min(maxSize, scene.simulation.spacingMeters * 0.65);
+      if (point.kind === 'person') maxSize = Math.min(maxSize, (findQueueOf(scene, point.id)?.spacingMeters ?? scene.simulation.spacingMeters) * 0.65);
       if (Number.isFinite(nearestAppend)) maxSize = Math.min(maxSize, Math.max(0, 2 * (nearestAppend - 0.21)));
       if (point.kind === 'post') postSizes.set(point.id, maxSize); else personSizes.set(point.id, maxSize);
     }
     return { posts: postSizes, people: personSizes };
-  }, [onAppendPerson, scene.people, scene.posts, scene.simulation.spacingMeters, selection]);
+  }, [onAppendPerson, scene, selection]);
   return <group>
     {scene.posts.map((post) => <PostObject key={post.id} post={post} maxPickWorldSize={pickSizes.posts.get(post.id) ?? 0.4} />)}
     {scene.belts.map((belt) => { const from = posts.get(belt.fromPostId); const to = posts.get(belt.toPostId); return from && to ? <BeltObject key={belt.id} belt={belt} from={from} to={to} /> : null; })}

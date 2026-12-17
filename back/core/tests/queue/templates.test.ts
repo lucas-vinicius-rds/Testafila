@@ -8,7 +8,7 @@ import type { QueueCommand } from '../../contracts/queue-editor.ts';
 
 function room(width = 20, depth = 15): ProjectScene {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     units: 'meters',
     coordinateSystem: 'right-handed-y-up-xz-floor',
     environment: createRectangleEnvironment({ widthMeters: width, depthMeters: depth }),
@@ -16,7 +16,7 @@ function room(width = 20, depth = 15): ProjectScene {
     posts: [],
     belts: [],
     routes: [],
-    queue: { personIds: [] },
+    queues: [],
     people: [],
     simulation: { spacingMeters: 0.8, personHeightMeters: 1.7, personRadiusMeters: 0.22, clearanceMeters: 0.05 },
   };

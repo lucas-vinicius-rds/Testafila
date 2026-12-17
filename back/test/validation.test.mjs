@@ -5,8 +5,8 @@ import { AppError } from '../dist/src/common/types.js';
 
 function createValidScene() {
   return {
-    schemaVersion: 2,
-    queue: { personIds: [] },
+    schemaVersion: 3,
+    queues: [],
     units: 'meters',
     coordinateSystem: 'right-handed-y-up-xz-floor',
     environment: {

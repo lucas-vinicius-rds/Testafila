@@ -57,7 +57,7 @@ export function generateSceneThumbnailSvg(scene: ProjectScene, width = 300, heig
   // Restricted areas
   for (const area of scene.restrictedAreas) {
     const areaPoints = area.vertices.map((v) => `${tx(v.x).toFixed(1)},${tz(v.z).toFixed(1)}`).join(" ");
-    parts.push(`<polygon points="${escAttr(areaPoints)}" fill="#214b40" fill-opacity="0.08" stroke="#214b40" stroke-width="0.8" stroke-dasharray="3 2"/>`);
+    parts.push(`<polygon points="${escAttr(areaPoints)}" fill="#9b3f31" fill-opacity="0.22" stroke="#9b3f31" stroke-width="0.9" stroke-dasharray="3 2"/>`);
   }
 
   // Belts

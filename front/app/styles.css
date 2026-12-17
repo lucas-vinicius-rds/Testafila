@@ -481,6 +481,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .compact-entity { min-height: 44px; display: inline-flex; align-items: center; gap: 7px; padding: 4px 9px; border: 1px solid var(--line); background: transparent; color: var(--ink); font-size: 11px; cursor: pointer; }
 .compact-entity svg { width: 24px; height: 24px; color: var(--green); }
 .compact-entity.selected { border-color: var(--green); background: var(--surface); }
+.queue-list { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.queue-list-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 8px; }
+.queue-list-head h3 { margin: 0; color: var(--ink); font-size: 13px; }
+.queue-list-head .button-secondary { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; }
+.queue-list ol { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.queue-list-row { display: grid; grid-template-columns: auto minmax(0, 1fr) 86px auto; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--white); }
+.queue-list-row.active { border-color: var(--green); box-shadow: inset 3px 0 0 var(--green); }
+.queue-list-pick { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 8px; border: 0; background: transparent; color: var(--muted); font: 10px Consolas, monospace; white-space: nowrap; cursor: pointer; }
+.queue-list-dot { width: 10px; height: 10px; border: 2px solid var(--green); border-radius: 50%; }
+.queue-list-row.active .queue-list-dot { background: var(--green); }
+.queue-list-name, .queue-list-spacing { width: 100%; min-width: 0; height: 40px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--white); color: var(--ink); font-size: 12px; }
+.queue-list-remove { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; color: var(--alert); }
+.queue-list-confirm { display: flex; grid-column: 1 / -1; justify-content: flex-end; gap: 6px; }
 .editor-utility-row { display: grid; grid-template-columns: minmax(115px, 150px) 1fr; align-items: end; gap: 12px; margin-top: 13px; }
 .editor-utility-row > span { padding-bottom: 12px; color: var(--muted); font: 10px Consolas, monospace; text-align: right; }
 .editor-more-tools, .editor-camera-tools { margin-top: 10px; border-top: 1px solid var(--line); }

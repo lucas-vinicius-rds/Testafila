@@ -14,7 +14,7 @@ import type { ProjectScene, QueueRoute } from '../../contracts/project.ts';
 
 function createScene(): ProjectScene {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     units: 'meters',
     coordinateSystem: 'right-handed-y-up-xz-floor',
     environment: createRectangleEnvironment({ widthMeters: 10, depthMeters: 8 }),
@@ -22,7 +22,7 @@ function createScene(): ProjectScene {
     posts: [],
     belts: [],
     routes: [],
-    queue: { personIds: [] },
+    queues: [],
     people: [],
     simulation: {
       spacingMeters: 0.8,
@@ -155,7 +155,7 @@ describe('queue domain', () => {
 
     assert.equal(result.valid, true);
     assert.deepEqual(result.scene.people, [person]);
-    assert.deepEqual(result.scene.queue.personIds, [person.id]);
+    assert.deepEqual(result.scene.queues[0]!.personIds, [person.id]);
     assert.deepEqual(scene.people, []);
     const routePerson = { ...person, routeId: bentRoute.id, distanceAlongRouteMeters: 0 };
     assert.equal(applyQueueCommand(scene, { type: 'person:add', person: routePerson }).valid, false);
@@ -188,7 +188,7 @@ describe('queue domain', () => {
       id: 'source', routeId: null, distanceAlongRouteMeters: null,
       position: { x: 4, z: 4 }, yawRadians: 0,
     }];
-    scene.queue = { personIds: ['source'] };
+    scene.queues = [{ id: 'fila-1', name: 'Fila 1', spacingMeters: 0.8, personIds: ['source'] }];
     const history = createQueueHistory(scene);
     const result = executeQueueCommand(history, { type: 'person:append', sourceId: 'source', id: 'appended' });
     const appended = result.history.present.people.find((person) => person.id === 'appended');
@@ -217,7 +217,7 @@ describe('queue domain', () => {
       id: 'source', routeId: null, distanceAlongRouteMeters: null,
       position: { x: 4, z: 4 }, yawRadians: 0,
     }];
-    scene.queue = { personIds: ['source'] };
+    scene.queues = [{ id: 'fila-1', name: 'Fila 1', spacingMeters: 0.8, personIds: ['source'] }];
     const result = applyQueueCommand(scene, { type: 'person:append', sourceId: 'source', id: 'colliding' });
 
     assert.equal(result.valid, false);

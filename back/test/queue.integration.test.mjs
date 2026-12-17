@@ -47,7 +47,7 @@ test('Nest persists valid queue commands and rejects altered geometry', async ()
     assert.equal(scene.people.length, 9);
     // Historical routes are seeded only in this disposable database. New v1 saves are forbidden.
     const legacyInputScene = { ...scene, schemaVersion: 1 };
-    delete legacyInputScene.queue;
+    delete legacyInputScene.queues;
     const input = { name: 'Fila integrada', scene: legacyInputScene, expectedRevision: null };
     app.get(DatabaseService).prepare('INSERT INTO projects (id, owner_id, name, created_at, updated_at, revision, schema_version, scene, preview_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run('legacy-route', 'local-project-owner', input.name, now, now, 1, 1, JSON.stringify(legacyInputScene), null);
@@ -133,7 +133,7 @@ test('Nest persists valid queue commands and rejects altered geometry', async ()
       freeScene = result.scene;
     }
     assert.equal(freeScene.routes.length, 0);
-    assert.deepEqual(freeScene.queue.personIds, ['free-a', 'free-b']);
+    assert.deepEqual(freeScene.queues[0].personIds, ['free-a', 'free-b']);
     assert.ok(Math.abs(freeScene.people[1].position.x - 3.8) < 1e-7, 'moving/rotating the first person moves the connected tail behind -X');
     assert.ok(Math.abs(freeScene.people[1].position.z - 4) < 1e-7);
     const freeUpdate = await fetch(`${base}/api/projects/${freeProject.id}`, {
